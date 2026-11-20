@@ -10,17 +10,22 @@ const projectSelect = document.getElementById('projectSelect');
 const ticketInput = document.getElementById('ticketInput');
 const hoursInput = document.getElementById('hoursInput');
 const commitBtn = document.getElementById('commitBtn');
+const hudCloseBtn = document.getElementById('hudCloseBtn');
 const statusMessage = document.getElementById('statusMessage');
 
 let isSubmitting = false;
 let isReadOnlyMode = false;
 
+function setStatus(text, isError = false) {
+  statusMessage.textContent = text;
+  statusMessage.classList.toggle('is-error', Boolean(isError));
+}
+
 function setHudReadOnly(readOnly) {
   isReadOnlyMode = Boolean(readOnly);
   if (isReadOnlyMode) {
     commitBtn.disabled = true;
-    statusMessage.textContent = 'Read-only emergency mode — logging disabled';
-    statusMessage.style.color = 'var(--md-sys-color-error, #f86d6d)';
+    setStatus('Read-only emergency mode — logging disabled', true);
   } else {
     commitBtn.disabled = false;
   }
@@ -92,8 +97,7 @@ ticketInput.addEventListener('input', () => {
 async function commitLog() {
   if (isSubmitting) return;
   if (isReadOnlyMode) {
-    statusMessage.textContent = 'Read-only emergency mode — logging disabled';
-    statusMessage.style.color = 'var(--md-sys-color-error, #f86d6d)';
+    setStatus('Read-only emergency mode — logging disabled', true);
     return;
   }
 
@@ -104,22 +108,19 @@ async function commitLog() {
   hours = Math.max(0, Math.min(24, hours)); // M6: Clamp hours
 
   if (!task) {
-    statusMessage.textContent = 'Please enter a task description';
-    statusMessage.style.color = 'var(--md-sys-color-error, #f86d6d)';
+    setStatus('Please enter a task description', true);
     taskInput.focus();
     return;
   }
 
   if (!isValidTicket(ticketNum)) {
     ticketInput.classList.add('ticket-invalid');
-    statusMessage.textContent = 'Invalid ticket # (max 12 prefix chars + 12 digits)';
-    statusMessage.style.color = 'var(--md-sys-color-error, #f86d6d)';
+    setStatus('Invalid ticket # (max 12 prefix chars + 12 digits)', true);
     ticketInput.focus();
     return;
   }
 
-  statusMessage.textContent = 'Saving...';
-  statusMessage.style.color = 'var(--md-sys-color-primary, #7c6df8)';
+  setStatus('Saving...', false);
   isSubmitting = true;
 
   try {
@@ -182,12 +183,10 @@ async function commitLog() {
     ticketInput.classList.remove('ticket-invalid');
     projectSelect.value = '';
     hoursInput.value = 0;
-    statusMessage.textContent = 'Logged!';
-    statusMessage.style.color = 'var(--md-sys-color-primary, #7c6df8)';
+    setStatus('Logged!', false);
     setTimeout(async () => {
       await invoke('hide_hud_cmd');
-      statusMessage.textContent = 'Ready';
-      statusMessage.style.color = 'var(--md-sys-color-primary, #7c6df8)';
+      setStatus('Ready', false);
       isSubmitting = false;
     }, 300);
 
@@ -195,15 +194,19 @@ async function commitLog() {
     isSubmitting = false;
     console.error('HUD Commit Error:', err);
     const errMsg = typeof err === 'string' ? err : (err.message || JSON.stringify(err));
-    statusMessage.textContent = `Failed: ${errMsg}`;
-    statusMessage.style.color = 'var(--md-sys-color-error, #f86d6d)';
+    setStatus(`Failed: ${errMsg}`, true);
   }
 }
 
 commitBtn.addEventListener('click', commitLog);
+if (hudCloseBtn) {
+  hudCloseBtn.addEventListener('click', () => {
+    invoke('hide_hud_cmd').catch(console.error);
+  });
+}
 
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && e.target !== commitBtn) {
+  if (e.key === 'Enter' && e.target !== commitBtn && e.target !== hudCloseBtn && e.target?.tagName !== 'SELECT') {
     commitLog();
   } else if (e.key === 'Escape') {
     invoke('hide_hud_cmd').catch(console.error);
@@ -215,8 +218,7 @@ listen('hud-opened', async () => {
   ticketInput.value = '';
   ticketInput.classList.remove('ticket-invalid');
   projectSelect.value = '';
-  statusMessage.textContent = 'Ready';
-  statusMessage.style.color = 'var(--md-sys-color-primary, #7c6df8)';
+  setStatus('Ready', false);
   setTimeout(() => taskInput.focus(), 50);
 
   try {

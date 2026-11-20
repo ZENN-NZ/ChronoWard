@@ -1,0 +1,109 @@
+/* ==========================================================================
+   ChronoWard 2.0 — overlay.css
+   Floating Desktop Overlay Dock & Live Timer Pill (Strict CSP Compliant)
+   ========================================================================== */
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+html, body {
+  width: 100%;
+  height: 100%;
+  background: transparent !important;
+  background-color: transparent !important;
+  overflow: hidden;
+  -webkit-user-select: none;
+  user-select: none;
+  font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
+}
+
+body {
+  display: flex;
+  justify-content: flex-end;
+  align-items: flex-start;
+  width: 100%;
+  height: 100%;
+  background: transparent !important;
+}
+
+/* Position alignment modes */
+body[data-position="top-right"]    { justify-content: flex-end; align-items: flex-start; }
+body[data-position="center-right"] { justify-content: flex-end; align-items: center; }
+body[data-position="bottom-right"] { justify-content: flex-end; align-items: flex-end; }
+body[data-position="top-left"]     { justify-content: flex-start; align-items: flex-start; }
+body[data-position="center-left"]  { justify-content: flex-start; align-items: center; }
+body[data-position="bottom-left"]  { justify-content: flex-start; align-items: flex-end; }
+
+/* M3 Large squircle geometry (18px) and M3 Emphasized easing */
+#btn {
+  width: 64px;
+  height: 64px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  border: none;
+  background: transparent;
+  outline: none;
+  border-radius: 18px;
+  transition: width 0.35s cubic-bezier(0.05, 0.7, 0.1, 1.0),
+              height 0.35s cubic-bezier(0.05, 0.7, 0.1, 1.0),
+              transform 0.2s cubic-bezier(0.05, 0.7, 0.1, 1.0),
+              opacity 0.2s cubic-bezier(0.05, 0.7, 0.1, 1.0),
+              background-color 0.25s ease,
+              border-color 0.25s ease;
+  opacity: 0.95;
+}
+#btn:hover  { transform: scale(1.06); opacity: 1; }
+#btn:active { transform: scale(0.95); }
+#btn:focus-visible {
+  outline: 2px solid var(--md-sys-color-primary, #b9c3ff);
+  outline-offset: 2px;
+}
+
+#btn img {
+  width: 52px;
+  height: 52px;
+  object-fit: contain;
+  border-radius: 14px;
+  pointer-events: none;
+  flex-shrink: 0;
+  transition: width 0.35s cubic-bezier(0.05, 0.7, 0.1, 1.0),
+              height 0.35s cubic-bezier(0.05, 0.7, 0.1, 1.0),
+              border-radius 0.35s cubic-bezier(0.05, 0.7, 0.1, 1.0);
+}
+
+/* Compact mode: smaller icon docked in configured corner/side */
+body.compact #btn {
+  width: 36px;
+  height: 36px;
+}
+body.compact #btn img {
+  width: 30px;
+  height: 30px;
+  border-radius: 10px;
+}
+
+/* Expanding back to original full size when hovered */
+body.compact #btn:hover {
+  width: 64px;
+  height: 64px;
+  transform: scale(1);
+  opacity: 1;
+}
+body.compact #btn:hover img {
+  width: 52px;
+  height: 52px;
+  border-radius: 14px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

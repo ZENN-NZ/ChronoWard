@@ -345,3 +345,55 @@ test('UI-01 & UI-02: styles.css does not shadow <html> M3 tokens on .theme-* or 
   );
 });
 
+test('UI-06: WCAG AA contrast (>= 4.5:1) across all 10 themes in both Dark and Light modes including placeholders', () => {
+  const pairs = [
+    ['--md-sys-color-primary', '--md-sys-color-on-primary'],
+    ['--md-sys-color-primary-container', '--md-sys-color-on-primary-container'],
+    ['--md-sys-color-secondary-container', '--md-sys-color-on-secondary-container'],
+    ['--md-sys-color-tertiary-container', '--md-sys-color-on-tertiary-container'],
+    ['--md-sys-color-error-container', '--md-sys-color-on-error-container'],
+    ['--md-sys-color-surface', '--md-sys-color-on-surface'],
+    ['--md-sys-color-surface-container-highest', '--md-sys-color-on-surface-variant'],
+  ];
+
+  for (const theme of M3_THEMES) {
+    for (const schemeMode of ['dark', 'light']) {
+      const scheme = getThemeScheme(theme.id, { schemeMode });
+      for (const [bgKey, fgKey] of pairs) {
+        const cr = contrastRatio(scheme[bgKey], scheme[fgKey]);
+        assert.ok(
+          cr >= 4.5,
+          `${theme.id} (${schemeMode}) ${fgKey} on ${bgKey} contrast ${cr.toFixed(2)} must be >= 4.5`
+        );
+      }
+    }
+  }
+});
+
+test('SEC-07 & UI-03/04/06: Strict CSP (no inline styles/<style>) and reduced-motion/color-scheme guards', () => {
+  const tauriConf = JSON.parse(fs.readFileSync(new URL('../src-tauri/tauri.conf.json', import.meta.url), 'utf8'));
+  const csp = tauriConf.app?.security?.csp || '';
+  assert.ok(csp.includes("style-src 'self'"), 'CSP must enforce style-src self');
+  assert.equal(csp.includes('unsafe-inline'), false, 'CSP must not allow unsafe-inline');
+
+  for (const htmlFile of ['../src/index.html', '../src/hud.html', '../src/overlay.html']) {
+    const html = fs.readFileSync(new URL(htmlFile, import.meta.url), 'utf8');
+    assert.equal(/<style[\s>]/i.test(html), false, `${htmlFile} must not contain inline <style> blocks`);
+    assert.equal(/\sstyle\s*=/i.test(html), false, `${htmlFile} must not contain inline style= attributes`);
+  }
+
+  for (const cssFile of ['../src/styles.css', '../src/hud.css', '../src/overlay.css']) {
+    const css = fs.readFileSync(new URL(cssFile, import.meta.url), 'utf8');
+    assert.ok(
+      css.includes('prefers-reduced-motion: reduce'),
+      `${cssFile} must respect prefers-reduced-motion: reduce`
+    );
+  }
+
+  const stylesCss = fs.readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  assert.ok(stylesCss.includes('color-scheme: dark'), 'styles.css must set color-scheme: dark');
+  assert.ok(stylesCss.includes('color-scheme: light'), 'styles.css must set color-scheme: light');
+  assert.equal(/\.toggle-switch\s+input\s*\{\s*display:\s*none/m.test(stylesCss), false, 'toggle-switch input must remain keyboard-focusable (no display: none)');
+});
+
+

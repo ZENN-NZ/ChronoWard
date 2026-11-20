@@ -242,8 +242,7 @@ function enterEmergencyMode(info = {}) {
   });
   document.querySelectorAll('.theme-swatch').forEach(el => {
     el.setAttribute('aria-disabled', 'true');
-    el.style.pointerEvents = 'none';
-    el.style.opacity = '0.5';
+    el.classList.add('is-disabled-readonly');
   });
 }
 
@@ -263,6 +262,7 @@ function setupStaticListeners() {
   document.getElementById('addRowBtn').addEventListener('click', () => addRow());
   document.getElementById('exportBtn').addEventListener('click', () => exportCSV());
   document.getElementById('deleteSelectedBtn').addEventListener('click', () => deleteCheckedRows());
+  document.getElementById('jumpTodayBtn')?.addEventListener('click', () => jumpToToday());
   
   const cleanSlateBtn = document.getElementById('cleanSlateBtn');
   if (cleanSlateBtn) cleanSlateBtn.addEventListener('click', () => toggleCleanSlateMode());
@@ -274,7 +274,16 @@ function setupStaticListeners() {
   document.getElementById('cleanSlateCustomInput')?.addEventListener('blur', () => flushCleanSlateTaskEdit());
   document.getElementById('cleanSlateProjectSelect')?.addEventListener('change', () => flushCleanSlateTaskEdit());
   document.getElementById('cleanSlateStartPauseBtn')?.addEventListener('click', () => cleanSlateToggleTimer());
-  document.getElementById('cleanSlateRingWrap')?.addEventListener('click', () => cleanSlateToggleTimer());
+  const ringWrap = document.getElementById('cleanSlateRingWrap');
+  if (ringWrap) {
+    ringWrap.addEventListener('click', () => cleanSlateToggleTimer());
+    ringWrap.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ' || e.code === 'Space') {
+        e.preventDefault();
+        cleanSlateToggleTimer();
+      }
+    });
+  }
   document.getElementById('cleanSlateLogBtn')?.addEventListener('click', () => cleanSlateLogFocus());
   document.getElementById('pomoResetBtn')?.addEventListener('click', () => onPomodoroReset());
   document.getElementById('pomoSkipBtn')?.addEventListener('click', () => onPomodoroSkip());
@@ -465,18 +474,24 @@ function renderWeeklyCompletion() {
     const abbr = dayAbbr(dateStr);
     // Only turn green (completed class) if complete/filled out.
     // Otherwise keep it neutral (no completed or incomplete class).
-    const cls = isComplete ? 'completed' : '';
-    const chip = document.createElement('span');
-    chip.className = `weekly-day-chip ${cls}`.trim();
+    const isCurrent = dateStr === currentDate;
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = `weekly-day-chip${isComplete ? ' completed' : ''}${isCurrent ? ' is-current-day' : ''}`;
     chip.innerHTML = `<span>${abbr}</span><span class="chip-status"></span>`;
-    chip.title = `${abbr} ${dateStr}: ${formatHours(hours)}h / ${formatHours(minHours)}h`;
+    chip.title = `${abbr} ${dateStr}: ${formatHours(hours)}h / ${formatHours(minHours)}h (Click to open)`;
+    chip.setAttribute('aria-label', `${abbr} ${dateStr}, ${formatHours(hours)} of ${formatHours(minHours)} hours${isCurrent ? ', currently viewing' : ''}`);
+    if (isCurrent) chip.setAttribute('aria-current', 'date');
 
-    // Add active styling or visual cue if this chip represents the currently active/selected date
-    if (dateStr === currentDate) {
-      chip.style.borderColor = 'var(--accent)';
-      chip.style.boxShadow = '0 0 6px var(--accent-glow)';
-      chip.style.fontWeight = 'bold';
-    }
+    chip.addEventListener('click', () => {
+      if (dateStr === currentDate) return;
+      saveCurrentSheet();
+      currentDate = dateStr;
+      store.currentDate = currentDate;
+      document.getElementById('selectedDate').value = currentDate;
+      loadSheetForDate(currentDate);
+      renderWeeklyCompletion();
+    });
 
     chips.push(chip);
   });
@@ -537,7 +552,7 @@ function applyTheme(themeId, shouldSave = true) {
   }
 
   document.querySelectorAll('.theme-swatch').forEach(el => {
-    const isActive = el.dataset.theme === themeId;
+    const isActive = !customSeedEnabled && el.dataset.theme === themeId;
     el.classList.toggle('active', isActive);
     el.setAttribute('aria-checked', isActive ? 'true' : 'false');
   });
@@ -558,15 +573,17 @@ function renderThemeGrid() {
   if (!grid) return;
   grid.innerHTML = '';
   const activeId = currentActiveTheme || settings.theme || 'midnight';
+  const customSeedEnabled = Boolean(settings.customSeedEnabled);
   THEMES.forEach(theme => {
-    const isActive = activeId === theme.id;
+    const isActive = !customSeedEnabled && activeId === theme.id;
     const swatch = document.createElement('div');
-    swatch.className = `theme-swatch${isActive ? ' active' : ''}`;
+    swatch.className = `theme-swatch${isActive ? ' active' : ''}${store.isEmergencyMode ? ' is-disabled-readonly' : ''}`;
     swatch.dataset.theme = theme.id;
     swatch.setAttribute('role', 'radio');
     swatch.setAttribute('aria-checked', isActive ? 'true' : 'false');
     swatch.setAttribute('aria-label', `${theme.name} theme`);
     swatch.setAttribute('tabindex', '0');
+    if (store.isEmergencyMode) swatch.setAttribute('aria-disabled', 'true');
     swatch.addEventListener('click', () => selectTheme(theme.id));
     swatch.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') {
@@ -578,42 +595,19 @@ function renderThemeGrid() {
     // Rich M3 3-tone HCT preview: Surface container base + Primary pill + Tertiary accent dot
     const preview = document.createElement('div');
     preview.className = 'swatch-preview';
-    preview.style.cssText = `
-      background: ${theme.colors[0]};
-      border: 1px solid rgba(255, 255, 255, 0.1);
-      border-radius: 8px;
-      position: relative;
-      overflow: hidden;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      gap: 6px;
-      box-shadow: inset 0 1px 1px rgba(255,255,255,0.06);
-    `;
+    preview.style.setProperty('--swatch-bg', theme.colors[0]);
 
     // Primary tonal pill
     const primaryPill = document.createElement('div');
     primaryPill.className = 'swatch-primary-pill';
     primaryPill.title = 'Primary Tonal Accent';
-    primaryPill.style.cssText = `
-      width: 20px;
-      height: 12px;
-      border-radius: 9999px;
-      background: ${theme.colors[1]};
-      box-shadow: 0 1px 3px rgba(0,0,0,0.3);
-    `;
+    primaryPill.style.setProperty('--swatch-primary', theme.colors[1]);
 
     // Tertiary accent dot
     const tertiaryDot = document.createElement('div');
     tertiaryDot.className = 'swatch-tertiary-dot';
     tertiaryDot.title = 'Tertiary Accent Tone';
-    tertiaryDot.style.cssText = `
-      width: 10px;
-      height: 10px;
-      border-radius: 50%;
-      background: ${theme.colors[2]};
-      box-shadow: 0 1px 2px rgba(0,0,0,0.25);
-    `;
+    tertiaryDot.style.setProperty('--swatch-tertiary', theme.colors[2]);
 
     preview.appendChild(primaryPill);
     preview.appendChild(tertiaryDot);
@@ -748,8 +742,6 @@ function applyDetailedMode() {
   document.getElementById('descColHeader').classList.toggle('hidden', !detailedMode);
   document.querySelectorAll('.ticket-col-cell').forEach(c => c.classList.toggle('hidden', !detailedMode));
   document.querySelectorAll('.desc-col-cell').forEach(c => c.classList.toggle('hidden', !detailedMode));
-  const tmToggle = document.getElementById('detailedModeSidebarToggle') || document.getElementById('detailedModeHeaderToggle');
-  if (tmToggle) tmToggle.style.display = '';
 }
 
 function syncDetailedModeFromSettings() {
@@ -758,9 +750,38 @@ function syncDetailedModeFromSettings() {
   applyDetailedMode();
 }
 
+let lastModalTriggerEl = null;
+
+function restoreModalFocus() {
+  if (lastModalTriggerEl && typeof lastModalTriggerEl.focus === 'function' && document.contains(lastModalTriggerEl)) {
+    lastModalTriggerEl.focus();
+  }
+  lastModalTriggerEl = null;
+}
+
+function trapModalTabKey(e, modalEl) {
+  if (e.key !== 'Tab' || !modalEl) return;
+  const focusables = Array.from(
+    modalEl.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')
+  ).filter(el => el.offsetParent !== null);
+  if (focusables.length === 0) return;
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  if (e.shiftKey) {
+    if (document.activeElement === first || !modalEl.contains(document.activeElement)) {
+      e.preventDefault();
+      last.focus();
+    }
+  } else if (document.activeElement === last || !modalEl.contains(document.activeElement)) {
+    e.preventDefault();
+    first.focus();
+  }
+}
+
 function openDescModal(timerId) {
   const tr = document.querySelector(`tr[data-timer-id="${timerId}"]`);
   if (!tr) return;
+  lastModalTriggerEl = document.activeElement;
   activeDescTimerId = timerId;
   const btn = tr.querySelector('.desc-btn');
   const desc = btn?.dataset.desc || '';
@@ -776,6 +797,7 @@ function closeDescModal(e) {
   saveDescModal();
   document.getElementById('descModal').classList.add('hidden');
   activeDescTimerId = null;
+  restoreModalFocus();
 }
 
 function saveDescModal() {
@@ -805,7 +827,27 @@ function copyDescription() {
 }
 
 // ---- Sheet management ----
+function updateTimesheetViewHeader(date) {
+  const titleEl = document.getElementById('timesheetViewTitle');
+  const jumpBtn = document.getElementById('jumpTodayBtn');
+  const isToday = date === getTodayString();
+  if (titleEl) {
+    if (isToday) {
+      titleEl.textContent = "Today's Log";
+    } else {
+      const d = new Date(`${date}T12:00:00`);
+      titleEl.textContent = isNaN(d.getTime())
+        ? date
+        : d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+    }
+  }
+  if (jumpBtn) {
+    jumpBtn.classList.toggle('hidden', isToday);
+  }
+}
+
 function loadSheetForDate(date) {
+  updateTimesheetViewHeader(date);
   document.getElementById('timesheetBody').innerHTML = '';
   rowCounter = 0;
   // FUNC-07: Reset bulk selection bar when switching dates
@@ -1199,10 +1241,69 @@ function updateSelectionBar() {
   deleteBtn.textContent = isAll ? `🗑 Delete All (${checked.length})` : `🗑 Delete (${checked.length})`;
 }
 
+function extractRowSnapshot(tr) {
+  return {
+    timerId:     tr.dataset.timerId,
+    task:        tr.querySelector('.task-input')?.value || '',
+    hours:       parseFloat(tr.querySelector('.hours-input')?.value) || 0,
+    ot:          tr.querySelector('.ot-toggle')?.classList.contains('active') || false,
+    ticketNum:   tr.querySelector('.ticket-input')?.value || '',
+    description: tr.querySelector('.desc-btn')?.dataset.desc || '',
+  };
+}
+
+function restoreDeletedRows(targetDate, snapshots) {
+  if (!snapshots || snapshots.length === 0 || store.isEmergencyMode) return;
+  if (currentDate !== targetDate) {
+    const existing = Array.isArray(sheets[targetDate]) ? [...sheets[targetDate]] : [];
+    snapshots.forEach(({ index, data }) => {
+      const insertAt = Math.min(index, existing.length);
+      existing.splice(insertAt, 0, data);
+    });
+    sheets[targetDate] = existing;
+    store.sheets = sheets;
+    flushSheetsToDisk();
+    renderWeeklyCompletion();
+    showToast(`Restored ${snapshots.length} row${snapshots.length > 1 ? 's' : ''}`);
+    return;
+  }
+
+  const tbody = document.getElementById('timesheetBody');
+  // Remove auto-created empty placeholder row if it was the only row left
+  const existingRows = Array.from(tbody.querySelectorAll('tr'));
+  if (existingRows.length === 1) {
+    const only = existingRows[0];
+    const snap = extractRowSnapshot(only);
+    if (!snap.task.trim() && snap.hours === 0 && !snap.ticketNum.trim() && !snap.description.trim()) {
+      only.remove();
+    }
+  }
+
+  snapshots.forEach(({ index, data }) => {
+    const currentRows = Array.from(tbody.querySelectorAll('tr'));
+    const insertAfter = index > 0 ? currentRows[Math.min(index - 1, currentRows.length - 1)] : null;
+    if (index === 0 && currentRows.length > 0) {
+      addRow(data);
+      const newlyAdded = tbody.lastElementChild;
+      if (newlyAdded && newlyAdded !== currentRows[0]) {
+        tbody.insertBefore(newlyAdded, currentRows[0]);
+      }
+    } else {
+      addRow(data, insertAfter);
+    }
+  });
+  onDataChange();
+  saveCurrentSheet();
+  showToast(`Restored ${snapshots.length} row${snapshots.length > 1 ? 's' : ''}`);
+}
+
 function deleteCheckedRows() {
-  document.querySelectorAll('#timesheetBody .row-checkbox:checked').forEach(cb => {
-    const tr = cb.closest('tr');
-    if (tr) {
+  const allRows = Array.from(document.querySelectorAll('#timesheetBody tr'));
+  const deletedSnapshots = [];
+  allRows.forEach((tr, index) => {
+    const cb = tr.querySelector('.row-checkbox');
+    if (cb && cb.checked) {
+      deletedSnapshots.push({ index, data: extractRowSnapshot(tr) });
       const tid = tr.dataset.timerId;
       if (tid) stopTimer(tid, true);
       tr.remove();
@@ -1217,24 +1318,49 @@ function deleteCheckedRows() {
   }
   onDataChange();
   saveCurrentSheet();
+  if (deletedSnapshots.length > 0) {
+    const targetDate = currentDate;
+    showToast(
+      `Deleted ${deletedSnapshots.length} row${deletedSnapshots.length > 1 ? 's' : ''}`,
+      5000,
+      { actionLabel: 'Undo', onAction: () => restoreDeletedRows(targetDate, deletedSnapshots) }
+    );
+  }
 }
 
-// ---- Row context menu ---- (unchanged)
+// ---- Row context menu ----
 function openRowMenu(e, timerId) {
   e.stopPropagation();
   const menu = document.getElementById(`row-menu-${timerId}`);
   const btn  = e.currentTarget;
   const isOpen = menu.classList.contains('open');
   closeAllMenus();
-  if (!isOpen) { menu.classList.add('open'); btn.classList.add('open'); }
+  if (!isOpen) {
+    const container = document.querySelector('.table-container');
+    if (container) {
+      const btnRect = btn.getBoundingClientRect();
+      const containerRect = container.getBoundingClientRect();
+      const shouldFlipUp = btnRect.bottom + 100 > containerRect.bottom && btnRect.top - 100 > containerRect.top;
+      menu.classList.toggle('open-upward', shouldFlipUp);
+    }
+    menu.classList.add('open');
+    btn.classList.add('open');
+  }
 }
 function closeAllMenus() {
-  document.querySelectorAll('.row-dropdown.open').forEach(m => m.classList.remove('open'));
+  document.querySelectorAll('.row-dropdown.open').forEach(m => {
+    m.classList.remove('open');
+    m.classList.remove('open-upward');
+  });
   document.querySelectorAll('.row-menu-btn.open').forEach(b => b.classList.remove('open'));
 }
 function deleteRow(timerId) {
   const tr = document.querySelector(`tr[data-timer-id="${timerId}"]`);
   if (!tr) return;
+  const allRows = Array.from(document.querySelectorAll('#timesheetBody tr'));
+  const index = allRows.indexOf(tr);
+  const snapshot = extractRowSnapshot(tr);
+  const targetDate = currentDate;
   stopTimer(timerId, true);
   tr.remove();
   // FUNC-07: Sync selection bar & ensure at least one blank row remains
@@ -1251,6 +1377,10 @@ function deleteRow(timerId) {
   }
   onDataChange();
   saveCurrentSheet();
+  showToast('Row deleted', 5000, {
+    actionLabel: 'Undo',
+    onAction: () => restoreDeletedRows(targetDate, [{ index: Math.max(0, index), data: snapshot }]),
+  });
 }
 function duplicateRow(timerId) {
   const tr = document.querySelector(`tr[data-timer-id="${timerId}"]`);
@@ -2213,6 +2343,7 @@ function renderDateRangeTimesheets() {
   // Bind Description View buttons
   container.querySelectorAll('.open-range-desc-btn').forEach(btn => {
     btn.addEventListener('click', () => {
+      lastModalTriggerEl = btn;
       activeDescTimerId = null;
       const textarea = document.getElementById('descModalTextarea');
       textarea.readOnly = true;
@@ -2287,10 +2418,15 @@ function toggleShortcutsModal(show) {
   if (!modal) return;
   const isHidden = modal.classList.contains('hidden');
   const shouldShow = typeof show === 'boolean' ? show : isHidden;
+  if (shouldShow && isHidden) {
+    lastModalTriggerEl = document.activeElement;
+  }
   modal.classList.toggle('hidden', !shouldShow);
   if (shouldShow) {
     const closeBtn = document.getElementById('shortcutsCloseBtn');
     if (closeBtn) closeBtn.focus();
+  } else if (!isHidden) {
+    restoreModalFocus();
   }
 }
 
@@ -2339,6 +2475,22 @@ function setupKeyboardShortcuts() {
     const isInput = activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.isContentEditable);
     const isCtrl = e.ctrlKey || e.metaKey;
 
+    // UI-06: Trap Tab focus inside open modal dialogs
+    const openShortcutsModal = document.getElementById('shortcutsModal');
+    if (openShortcutsModal && !openShortcutsModal.classList.contains('hidden')) {
+      if (e.key === 'Tab') {
+        trapModalTabKey(e, openShortcutsModal);
+        return;
+      }
+    }
+    const openDescModalEl = document.getElementById('descModal');
+    if (openDescModalEl && !openDescModalEl.classList.contains('hidden')) {
+      if (e.key === 'Tab') {
+        trapModalTabKey(e, openDescModalEl);
+        return;
+      }
+    }
+
     // Escape -> Close Modals (takes priority before input check)
     if (e.key === 'Escape' || e.key === 'Esc' || e.keyCode === 27) {
       const shortcutsModal = document.getElementById('shortcutsModal');
@@ -2352,9 +2504,7 @@ function setupKeyboardShortcuts() {
       if (descModal && !descModal.classList.contains('hidden')) {
         e.preventDefault();
         e.stopPropagation();
-        saveDescModal();
-        descModal.classList.add('hidden');
-        activeDescTimerId = null;
+        closeDescModal();
         return;
       }
       // FUNC-04: Escape closes Pomodoro config drawer or exits Pomodoro Focus Mode
@@ -2476,42 +2626,38 @@ function setupKeyboardShortcuts() {
 }
 
 // ---- Toast (M3 Snackbar) ----
-function showToast(msg, duration = 2500) {
+function showToast(msg, duration = 2500, options = null) {
   let toast = document.getElementById('toast');
   if (!toast) {
     toast = document.createElement('div');
     toast.id = 'toast';
+    toast.className = 'toast';
     toast.setAttribute('role', 'status');
     toast.setAttribute('aria-live', 'polite');
-    toast.style.cssText = `
-      position: fixed;
-      bottom: 24px;
-      right: 24px;
-      z-index: 9999;
-      background: var(--md-sys-color-inverse-surface, var(--bg-3));
-      color: var(--md-sys-color-inverse-on-surface, var(--text));
-      border: 1px solid var(--md-sys-color-outline-variant, rgba(255, 255, 255, 0.12));
-      border-radius: 12px;
-      padding: 12px 18px;
-      font-family: var(--font-sans, system-ui, sans-serif);
-      font-size: 13px;
-      font-weight: 500;
-      letter-spacing: 0.015em;
-      box-shadow: 0 6px 16px rgba(0, 0, 0, 0.32);
-      transition: opacity 0.25s cubic-bezier(0.05, 0.7, 0.1, 1.0), transform 0.25s cubic-bezier(0.05, 0.7, 0.1, 1.0);
-      opacity: 0;
-      transform: translateY(8px);
-      pointer-events: none;
-    `;
     document.body.appendChild(toast);
   }
-  toast.textContent = msg;
-  toast.style.opacity = '1';
-  toast.style.transform = 'translateY(0)';
+  toast.innerHTML = '';
+  const msgSpan = document.createElement('span');
+  msgSpan.textContent = msg;
+  toast.appendChild(msgSpan);
+
+  if (options && options.actionLabel && typeof options.onAction === 'function') {
+    const actionBtn = document.createElement('button');
+    actionBtn.type = 'button';
+    actionBtn.className = 'toast-undo-btn';
+    actionBtn.textContent = options.actionLabel;
+    actionBtn.addEventListener('click', () => {
+      clearTimeout(toast._timeout);
+      toast.classList.remove('visible');
+      options.onAction();
+    });
+    toast.appendChild(actionBtn);
+  }
+
+  toast.classList.add('visible');
   clearTimeout(toast._timeout);
   toast._timeout = setTimeout(() => {
-    toast.style.opacity = '0';
-    toast.style.transform = 'translateY(8px)';
+    toast.classList.remove('visible');
   }, duration);
 }
 
