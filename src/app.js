@@ -182,18 +182,20 @@ async function init() {
 
 // ── Emergency mode UI ─────────────────────────────────────────────────────────
 
-function enterEmergencyMode(info) {
+function enterEmergencyMode(info = {}) {
   store.isEmergencyMode = true;
+  const normalized = info || {};
+  const encryptedExists = normalized.encryptedDataExists ?? normalized.encrypted_data_exists ?? false;
   const banner = document.getElementById('emergencyModeBanner');
   if (banner) {
     banner.classList.remove('hidden');
     const msgEl = banner.querySelector('.emergency-text');
     if (msgEl) {
-      if (info.code === 'DECRYPT_FAILED') {
+      if (normalized.code === 'DECRYPT_FAILED' || normalized.code === 'WRITE_PROTECTED') {
         msgEl.textContent = `Read-only mode: failed to decrypt your data. ` +
-          `No data has been lost. Reason: ${info.reason || 'Unknown error'}`;
+          `No data has been lost. Reason: ${normalized.reason || 'Unknown error'}`;
       } else {
-        msgEl.textContent = info.encryptedDataExists
+        msgEl.textContent = encryptedExists
           ? `Read-only mode: your timesheet data is encrypted but the OS keychain is unavailable. ` +
             `No data has been lost. Contact your IT administrator to restore keychain access.`
           : `Read-only mode: the OS keychain is unavailable. ` +
@@ -202,12 +204,21 @@ function enterEmergencyMode(info) {
     }
   }
 
-  // Disable all save-related UI
+  // Disable all mutating UI (keep #selectedDate enabled so historical sheets can still be viewed read-only)
   document.querySelectorAll(
-    '.btn-primary, .stepper-btn, .task-input, .hours-input, .ticket-input, .desc-btn, .ot-toggle, .timer-btn, .timer-stop-btn, .row-menu-btn, .row-checkbox, #selectAllCheck, #selectedDate, #cleanSlateBtn, #deleteSelectedBtn'
+    '.btn-primary, .stepper-btn, .task-input, .hours-input, .ticket-input, .desc-btn, .ot-toggle, ' +
+    '.timer-btn, .timer-stop-btn, .row-menu-btn, .row-checkbox, #selectAllCheck, #cleanSlateBtn, ' +
+    '#deleteSelectedBtn, #projectModeToggle, #detailedModeToggle, ' +
+    '#view-settings input, #view-settings select, #view-settings button, ' +
+    '#cleanSlateContainer input, #cleanSlateContainer select, #cleanSlateContainer button'
   ).forEach(el => {
     el.disabled = true;
     el.title = 'Read-only: keychain unavailable or data write-protected';
+  });
+  document.querySelectorAll('.theme-swatch').forEach(el => {
+    el.setAttribute('aria-disabled', 'true');
+    el.style.pointerEvents = 'none';
+    el.style.opacity = '0.5';
   });
 }
 
@@ -485,6 +496,7 @@ function applyTheme(themeId, shouldSave = true) {
 }
 
 function selectTheme(themeId) {
+  if (store.isEmergencyMode) return;
   if (settings.customSeedEnabled) {
     settings.customSeedEnabled = false;
     const customSeedToggleEl = document.getElementById('settingCustomSeedToggle');
@@ -785,7 +797,15 @@ async function flushSheetsToDisk() {
     console.error('save_sheets failed:', err);
     showToast(`⚠ Save failed: ${lastSaveError}`, 5000);
     if (lastSaveError.includes('WRITE_BLOCKED_EMERGENCY_MODE')) {
-      enterEmergencyMode({ encryptedDataExists: true });
+      let parsedReason = lastSaveError;
+      try {
+        const parsed = JSON.parse(lastSaveError);
+        if (parsed?.message) parsedReason = parsed.message;
+      } catch { /* raw string fallback */ }
+      const isCorruption = parsedReason.toLowerCase().includes('corrupted') || parsedReason.toLowerCase().includes('unreadable');
+      enterEmergencyMode(isCorruption
+        ? { code: 'WRITE_PROTECTED', reason: parsedReason }
+        : { encryptedDataExists: true, reason: parsedReason });
     }
   } finally {
     isSaving = false;

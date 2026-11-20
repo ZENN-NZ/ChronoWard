@@ -119,11 +119,17 @@ pub fn run() {
                 });
             }
 
-            // Sync autostart state with the OS on startup.
+            // Sync autostart state with the OS on startup (skip in read-only emergency mode).
             let app_handle_auto = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let state = app_handle_auto.state::<AppState>();
-                let settings = crate::commands::settings::load_settings_impl(&state).await.unwrap_or_default();
+                if state.is_read_only() {
+                    warn!("Read-only mode active — skipping OS autostart sync on startup");
+                    return;
+                }
+                let settings = crate::commands::settings::load_settings_impl(&state)
+                    .await
+                    .unwrap_or_default();
                 use tauri_plugin_autostart::ManagerExt;
                 let manager = app_handle_auto.autolaunch();
                 if settings.auto_start {

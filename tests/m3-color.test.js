@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import {
   hexToRgb,
   rgbToHex,
@@ -323,5 +324,24 @@ test('Midnight and Obsidian themes have distinct materials, surfaces, primaries,
   assert.notEqual(midnight['--md-sys-color-primary'], obsidian['--md-sys-color-primary']);
   assert.notEqual(midnight['--md-sys-color-primary-container'], obsidian['--md-sys-color-primary-container']);
   assert.notEqual(midnight['--md-sys-color-tertiary'], obsidian['--md-sys-color-tertiary']);
+});
+
+test('UI-01 & UI-02: styles.css does not shadow <html> M3 tokens on .theme-* or mismatch data-theme-mode selectors', () => {
+  const css = fs.readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  assert.equal(
+    /\.theme-[a-z]+\s*\{[^}]*--md-sys-color-/m.test(css),
+    false,
+    'styles.css must not declare --md-sys-color-* inside .theme-* (shadows <html> inline tokens)'
+  );
+  assert.equal(
+    /\.theme-(midnight|obsidian):not\(\[data-theme-mode="light"\]\)/.test(css),
+    false,
+    'Material dark selectors must target [data-theme-mode="dark"] on <html>, not .theme-*:not([data-theme-mode="light"]) on <body>'
+  );
+  assert.equal(
+    /\.theme-light\s/.test(css),
+    false,
+    'Light mode overrides must use [data-theme-mode="light"] rather than .theme-light'
+  );
 });
 

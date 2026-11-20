@@ -34,6 +34,23 @@ pub async fn load_settings_impl(state: &AppState) -> Result<Settings, String> {
         }
     }
 
+    // SEC-01: Never quarantine, rename, copy, or overwrite settings.json in read-only mode.
+    if state.is_read_only() {
+        warn!("Read-only mode active — loading settings without disk mutation");
+        let settings = if path.exists() {
+            match tokio::fs::read_to_string(&path).await {
+                Ok(raw) if !raw.trim_start().starts_with("enc1:") => {
+                    serde_json::from_str::<Settings>(raw.trim()).unwrap_or_default()
+                }
+                _ => Settings::default(),
+            }
+        } else {
+            Settings::default()
+        };
+        *state.settings.lock().unwrap_or_else(|e| e.into_inner()) = Some(settings.clone());
+        return Ok(settings);
+    }
+
     async fn try_load_settings_file(
         file_path: &std::path::Path,
         state: &AppState,
@@ -222,6 +239,42 @@ mod tests {
             fs::read_to_string(path.with_extension("json.bak")).unwrap(),
             "first"
         );
+
+        fs::remove_dir_all(&temp_dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_sec01_read_only_mode_preserves_encrypted_settings() {
+        use crate::crypto::KeychainStatus;
+
+        let temp_dir = std::env::temp_dir().join(format!(
+            "chronoward_test_sec01_{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        fs::create_dir_all(&temp_dir).unwrap();
+
+        let mut state = AppState::new(
+            temp_dir.clone(),
+            KeychainStatus::Unavailable("locked".to_string()),
+            None,
+        );
+        state.set_emergency_mode("Keychain unavailable".to_string(), true);
+
+        let settings_path = state.settings_path();
+        let encrypted_content = "enc1:deadbeef0102030405060708090a0b0c0d0e0f101112131415161718";
+        fs::write(&settings_path, encrypted_content).unwrap();
+
+        let loaded = load_settings_impl(&state).await.unwrap();
+        assert_eq!(loaded.theme, "midnight");
+        // Encrypted settings.json MUST remain untouched on disk and NOT quarantined
+        assert!(settings_path.exists());
+        assert_eq!(fs::read_to_string(&settings_path).unwrap(), encrypted_content);
+        let corrupt_count = fs::read_dir(&temp_dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".corrupt."))
+            .count();
+        assert_eq!(corrupt_count, 0);
 
         fs::remove_dir_all(&temp_dir).unwrap();
     }

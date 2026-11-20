@@ -12,6 +12,22 @@ const commitBtn = document.getElementById('commitBtn');
 const statusMessage = document.getElementById('statusMessage');
 
 let isSubmitting = false;
+let isReadOnlyMode = false;
+
+function setHudReadOnly(readOnly) {
+  isReadOnlyMode = Boolean(readOnly);
+  if (isReadOnlyMode) {
+    commitBtn.disabled = true;
+    statusMessage.textContent = 'Read-only emergency mode — logging disabled';
+    statusMessage.style.color = 'var(--md-sys-color-error, #f86d6d)';
+  } else {
+    commitBtn.disabled = false;
+  }
+}
+
+listen('emergency-mode', () => {
+  setHudReadOnly(true);
+});
 
 // ---- M3 Theme Synchronization ----
 function applyThemePayload(themePayload) {
@@ -95,6 +111,11 @@ function getTodayString() {
 
 async function commitLog() {
   if (isSubmitting) return;
+  if (isReadOnlyMode) {
+    statusMessage.textContent = 'Read-only emergency mode — logging disabled';
+    statusMessage.style.color = 'var(--md-sys-color-error, #f86d6d)';
+    return;
+  }
 
   const task = taskInput.value.trim();
   const project = projectSelect.value;

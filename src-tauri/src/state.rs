@@ -179,6 +179,7 @@ impl Default for Settings {
 
 /// Describes why the app is in emergency mode and what the user/IT should do.
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct EmergencyModeInfo {
     /// Human-readable reason shown in the UI.
     pub reason: String,
@@ -463,5 +464,16 @@ mod tests {
         let result = state.decrypt(plaintext_payload).unwrap();
         assert!(result.needs_reencrypt());
         assert_eq!(result.into_plaintext(), plaintext_payload);
+    }
+
+    #[test]
+    fn test_func01_emergency_mode_info_camel_case() {
+        let info = EmergencyModeInfo {
+            reason: "Keychain locked".to_string(),
+            encrypted_data_exists: true,
+        };
+        let json = serde_json::to_string(&info).unwrap();
+        assert!(json.contains("\"encryptedDataExists\":true"));
+        assert!(!json.contains("encrypted_data_exists"));
     }
 }
