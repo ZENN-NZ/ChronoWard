@@ -91,7 +91,13 @@ pub fn show_overlay(app: &tauri::AppHandle) {
                 .unwrap_or_else(|| "top-right".to_string())
         };
 
-        if let Ok(Some(monitor)) = overlay.current_monitor() {
+        let target_monitor = app
+            .get_webview_window("main")
+            .and_then(|m| m.current_monitor().ok().flatten())
+            .or_else(|| overlay.current_monitor().ok().flatten())
+            .or_else(|| overlay.primary_monitor().ok().flatten());
+
+        if let Some(monitor) = target_monitor {
             let work_area = monitor.work_area();
             let scale = monitor.scale_factor();
             let win_size = (64.0 * scale) as i32;

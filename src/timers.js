@@ -42,6 +42,7 @@ export function clearTimerInterval(timerId) {
 }
 
 export function toggleTimer(timerId, store, updateCleanSlateView) {
+  if (store.isEmergencyMode) return;
   const timers = store.timers;
   if (!timers[timerId]) {
     timers[timerId] = { elapsed: 0, running: false, startedAt: null };
@@ -80,6 +81,7 @@ export function calculateRoundedHours(elapsedMs, increment) {
 
 export function stopTimer(timerId, silent, store, callbacks = {}) {
   clearTimerInterval(timerId);
+  if (store.isEmergencyMode) return;
 
   const timers = store.timers;
   const t = timers[timerId];
@@ -119,6 +121,7 @@ export function stopTimer(timerId, silent, store, callbacks = {}) {
 export function restoreTimers(store, updateCleanSlateView) {
   const timers = store.timers;
   Object.entries(timers).forEach(([timerId, t]) => {
+    if (timerId === '__pomodoro' || !t || typeof t !== 'object') return;
     if (t.running) {
       if (!activeTimerIntervals[timerId]) {
         activeTimerIntervals[timerId] = setInterval(() => updateTimerDisplay(timerId, store, updateCleanSlateView), 1000);
@@ -197,7 +200,7 @@ export function getPhaseDurationSecs(phase, config = {}) {
   return cfg.workMinutes * 60;
 }
 
-export function createPomodoroState(config = {}) {
+export function createPomodoroState(config = {}, todayStr = '') {
   const cfg = normalizePomodoroConfig(config);
   const durationSecs = getPhaseDurationSecs('work', cfg);
   return {
@@ -211,8 +214,92 @@ export function createPomodoroState(config = {}) {
     currentSession: 1,
     completedSessions: 0,
     totalFocusSecsToday: 0,
+    statsDate: todayStr || '',
     config: cfg,
   };
+}
+
+export function serializePomodoroState(pomo, todayStr = '') {
+  if (!pomo) return null;
+  return {
+    phase: POMODORO_PHASES[pomo.phase] ? pomo.phase : 'work',
+    running: Boolean(pomo.running),
+    durationSecs: Number(pomo.durationSecs) || 1500,
+    remainingSecs: Number(pomo.remainingSecs) || 0,
+    remainingAtStart: Number(pomo.remainingAtStart) || 0,
+    startedAt: typeof pomo.startedAt === 'number' ? pomo.startedAt : null,
+    loggedWorkSecsInPhase: Number(pomo.loggedWorkSecsInPhase) || 0,
+    currentSession: Math.max(1, parseInt(pomo.currentSession, 10) || 1),
+    completedSessions: Math.max(0, parseInt(pomo.completedSessions, 10) || 0),
+    totalFocusSecsToday: Math.max(0, Number(pomo.totalFocusSecsToday) || 0),
+    statsDate: pomo.statsDate || todayStr || '',
+  };
+}
+
+export function hydratePomodoroState(saved, config = {}, todayStr = '', now = Date.now()) {
+  const state = createPomodoroState(config, todayStr);
+  if (!saved || typeof saved !== 'object') return state;
+
+  const validPhase = POMODORO_PHASES[saved.phase] ? saved.phase : 'work';
+  const phaseDur = getPhaseDurationSecs(validPhase, state.config);
+  state.phase = validPhase;
+  state.durationSecs = Number(saved.durationSecs) > 0 ? Number(saved.durationSecs) : phaseDur;
+  state.currentSession = Math.min(
+    Math.max(1, parseInt(saved.currentSession, 10) || 1),
+    state.config.sessionsBeforeLongBreak
+  );
+
+  // Reset daily counters when loading on a new calendar day
+  if (todayStr && saved.statsDate === todayStr) {
+    state.completedSessions = Math.max(0, parseInt(saved.completedSessions, 10) || 0);
+    state.totalFocusSecsToday = Math.max(0, Number(saved.totalFocusSecsToday) || 0);
+  } else {
+    state.completedSessions = 0;
+    state.totalFocusSecsToday = 0;
+  }
+  state.statsDate = todayStr || saved.statsDate || '';
+
+  state.loggedWorkSecsInPhase = Math.max(0, Number(saved.loggedWorkSecsInPhase) || 0);
+  const savedRem = Math.max(0, Math.min(state.durationSecs, Number(saved.remainingSecs ?? state.durationSecs)));
+  const savedRemAtStart = Math.max(0, Math.min(state.durationSecs, Number(saved.remainingAtStart ?? savedRem)));
+
+  if (saved.running && typeof saved.startedAt === 'number') {
+    const elapsed = Math.max(0, Math.floor((now - saved.startedAt) / 1000));
+    const rem = Math.max(0, savedRemAtStart - elapsed);
+    state.remainingSecs = rem;
+    state.remainingAtStart = savedRemAtStart;
+    state.startedAt = saved.startedAt;
+    state.running = rem > 0;
+    if (!state.running) {
+      state.startedAt = null;
+      state.remainingAtStart = 0;
+    }
+  } else {
+    state.running = false;
+    state.startedAt = null;
+    state.remainingSecs = savedRem;
+    state.remainingAtStart = savedRem;
+  }
+
+  return state;
+}
+
+export function resetPomodoroDailyStats(pomo, newTodayStr = '') {
+  if (!pomo) return;
+  pomo.completedSessions = 0;
+  pomo.totalFocusSecsToday = 0;
+  pomo.statsDate = newTodayStr || '';
+}
+
+export function calculatePomodoroLogHours(focusSecs, hourIncrement) {
+  const secs = Math.max(0, Number(focusSecs) || 0);
+  if (secs <= 0) return 0;
+  const rawInc = parseFloat(hourIncrement);
+  const inc = (!Number.isNaN(rawInc) && rawInc > 0) ? rawInc : 0.5;
+  // For short sprints (<= 20 min, e.g. 15m ADHD Sprint), cap rounding increment to 0.25h
+  // so four 15-minute sprints log 1.0h instead of inflating to 2.0h under a 0.5h increment.
+  const effectiveInc = secs <= 1200 ? Math.min(inc, 0.25) : inc;
+  return calculateRoundedHours(secs * 1000, effectiveInc);
 }
 
 export function getPomodoroRemainingSecs(pomo, now = Date.now()) {
@@ -247,8 +334,9 @@ export function calculatePomodoroRingOffset(remainingSecs, durationSecs, circumf
   const total = Number(durationSecs) || 0;
   const rem = Math.max(0, Math.min(total, Number(remainingSecs) || 0));
   if (total <= 0) return circumference;
-  const progress = (total - rem) / total;
-  return Math.round(circumference * (1 - progress) * 100) / 100;
+  // Draining visual ring (DOC-02): full ring (offset=0) at start, shrinks/drains to empty (offset=circumference) at 0s
+  const elapsedFraction = (total - rem) / total;
+  return Math.round(circumference * elapsedFraction * 100) / 100;
 }
 
 export function startPausePomodoro(pomo, now = Date.now()) {

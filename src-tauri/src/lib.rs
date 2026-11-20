@@ -140,12 +140,11 @@ pub fn run() {
                 }
             });
 
-            // warning-active → restore main unconditionally (handles minimized and hidden)
+            // warning-active → restore main unconditionally (handles minimized, hidden, and hides overlay)
             let app_handle2 = app.handle().clone();
             app.listen("warning-active", move |_| {
+                tray::restore_main_window(&app_handle2);
                 if let Some(main) = app_handle2.get_webview_window("main") {
-                    let _ = main.show();
-                    let _ = main.unminimize();
                     let _ = main.request_user_attention(Some(tauri::UserAttentionType::Critical));
                 }
             });

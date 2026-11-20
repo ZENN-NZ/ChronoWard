@@ -1,4 +1,5 @@
 import { M3_THEMES, applyM3ThemeToDocument } from './m3-color.js';
+import { generateId, parseTicketNum, getTodayString, computeRotatedThemeId } from './utils.js';
 
 const invoke = (cmd, args) => window.__TAURI__?.core?.invoke(cmd, args) ?? Promise.reject(new Error('Tauri core unavailable'));
 const listen = (event, handler) => window.__TAURI__?.event?.listen(event, handler) ?? Promise.resolve(() => {});
@@ -45,13 +46,7 @@ function applyThemePayload(themePayload) {
 
 function applyThemeFromSettings(settings) {
   if (!settings) return;
-  let activeTheme = settings.theme || 'midnight';
-  if (settings.autoRotateTheme !== false && Array.isArray(M3_THEMES) && M3_THEMES.length > 0) {
-    const installedAt = settings.installedAt || Date.now();
-    const W = Math.floor((Date.now() - installedAt) / (1000 * 3600 * 24 * 7));
-    const baseOffset = settings.themeBaseOffset || 0;
-    activeTheme = M3_THEMES[(baseOffset + W) % M3_THEMES.length].id;
-  }
+  const activeTheme = computeRotatedThemeId(M3_THEMES, settings);
   const m3Options = {
     customSeed: settings.customSeedEnabled ? settings.customSeedColor : null,
     seed: settings.customSeedEnabled ? settings.customSeedColor : undefined,
@@ -85,33 +80,14 @@ listen('theme-updated', (evt) => {
   }
 })();
 
-function generateRowId() {
-  if (typeof crypto !== 'undefined' && crypto.randomUUID) {
-    return crypto.randomUUID();
-  }
-  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
-    const r = Math.random() * 16 | 0;
-    return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);
-  });
-}
-
 function isValidTicket(val) {
-  if (!val) return true;
-  const match = val.match(/^(.*?)(\d*)$/);
-  const prefix = match ? match[1] : val;
-  const id = match ? match[2] : '';
-  return prefix.length <= 12 && id.length <= 12;
+  return parseTicketNum(val).isValid;
 }
 
 ticketInput.addEventListener('input', () => {
   const val = ticketInput.value.trim();
   ticketInput.classList.toggle('ticket-invalid', !isValidTicket(val));
 });
-
-function getTodayString() {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
-}
 
 async function commitLog() {
   if (isSubmitting) return;
@@ -150,7 +126,7 @@ async function commitLog() {
     const todayStr = getTodayString();
     const taskText = project ? `[${project}] ${task}` : task;
     const newRow = {
-      timerId: generateRowId(),
+      timerId: generateId(),
       task: taskText,
       hours: hours,
       ot: false,
@@ -158,7 +134,7 @@ async function commitLog() {
       description: ''
     };
 
-    // R-M4: await listener registration before emitting and clean up on timeout
+    // R-M4 / FUNC-09: await listener registration before emitting and correlate ack by timerId
     let resolveAck, rejectAck;
     const ackPromise = new Promise((resolve, reject) => {
       resolveAck = resolve;
@@ -177,14 +153,18 @@ async function commitLog() {
 
     [unsubscribeSuccess, unsubscribeError] = await Promise.all([
       listen('hud-entry-saved', (evt) => {
-        if (evt.payload && evt.payload.date === todayStr) {
+        const matchesId = evt.payload?.timerId ? evt.payload.timerId === newRow.timerId : evt.payload?.date === todayStr;
+        if (matchesId) {
           cleanup();
           resolveAck();
         }
       }),
       listen('hud-entry-failed', (evt) => {
-        cleanup();
-        rejectAck(new Error(evt.payload?.error || 'Save failed'));
+        const matchesId = !evt.payload?.timerId || evt.payload.timerId === newRow.timerId;
+        if (matchesId) {
+          cleanup();
+          rejectAck(new Error(evt.payload?.error || 'Save failed'));
+        }
       }),
     ]);
 

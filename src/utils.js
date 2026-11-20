@@ -35,12 +35,52 @@ export function sanitizeCsvCell(val) {
 export function parseTicketNum(val) {
   const str = String(val ?? '').trim();
   if (!str) return { prefix: '', id: '', isValid: true };
+  // Enforce allowed character class per Dual 12/12 spec ([A-Za-z0-9_-])
+  if (!/^[A-Za-z0-9_-]+$/.test(str)) {
+    return { prefix: str, id: '', isValid: false };
+  }
   const match = str.match(/^(.*?)(\d*)$/);
   if (!match) return { prefix: str, id: '', isValid: str.length <= 12 };
   const prefix = match[1];
   const id = match[2];
-  const isValid = prefix.length <= 12 && id.length <= 12;
+  // Do not penalize the 12-char prefix limit for a single trailing '-' delimiter before digits
+  const effectivePrefix = id.length > 0 && prefix.endsWith('-') ? prefix.slice(0, -1) : prefix;
+  const isValid = effectivePrefix.length <= 12 && id.length <= 12;
   return { prefix, id, isValid };
+}
+
+export function formatHours(val) {
+  const num = Math.round((Number(val) || 0) * 100) / 100;
+  return Number.isInteger(Math.round(num * 100) / 10) ? num.toFixed(1) : num.toFixed(2);
+}
+
+export function computeRotatedThemeId(themes, settings = {}, now = Date.now()) {
+  const fallback = settings?.theme || 'midnight';
+  if (!Array.isArray(themes) || themes.length === 0) return fallback;
+  if (settings?.autoRotateTheme === false) return fallback;
+  const installedAt = Number(settings?.installedAt) || now;
+  const weeks = Math.floor((now - installedAt) / (1000 * 3600 * 24 * 7));
+  const baseOffset = Number(settings?.themeBaseOffset) || 0;
+  const len = themes.length;
+  const idx = (((baseOffset + weeks) % len) + len) % len;
+  return themes[idx]?.id || fallback;
+}
+
+export function shiftDateStr(dateStr, days) {
+  const d = new Date(dateStr + 'T12:00:00');
+  d.setDate(d.getDate() + days);
+  return formatDate(d);
+}
+
+export function getWeekSunday(dateStr) {
+  return shiftDateStr(getWeekMonday(dateStr), 6);
+}
+
+export function diffDaysInclusive(fromStr, toStr) {
+  const fromNoon = new Date(fromStr + 'T12:00:00');
+  const toNoon = new Date(toStr + 'T12:00:00');
+  if (Number.isNaN(fromNoon.getTime()) || Number.isNaN(toNoon.getTime())) return NaN;
+  return Math.round((toNoon.getTime() - fromNoon.getTime()) / (1000 * 60 * 60 * 24)) + 1;
 }
 
 export function getTodayString() {

@@ -1,4 +1,21 @@
-import { generateId, escHtml, sanitizeCsvCell, getTodayString, formatDate, getWeekMonday, dayAbbr, getWeekdayDates, parseTicketNum, validateHudPayload, evaluateMidnightRollover } from './utils.js';
+import {
+  generateId,
+  escHtml,
+  sanitizeCsvCell,
+  getTodayString,
+  formatDate,
+  getWeekMonday,
+  getWeekSunday,
+  dayAbbr,
+  getWeekdayDates,
+  parseTicketNum,
+  validateHudPayload,
+  evaluateMidnightRollover,
+  formatHours,
+  computeRotatedThemeId,
+  shiftDateStr,
+  diffDaysInclusive,
+} from './utils.js';
 import * as api from './api.js';
 import { store } from './state.js';
 import * as timersModule from './timers.js';
@@ -87,12 +104,7 @@ async function init() {
     }
   }
 
-  let activeTheme = settings.theme || 'midnight';
-  if (settings.autoRotateTheme !== false) {
-    const W = Math.floor((Date.now() - installedAt) / (1000 * 3600 * 24 * 7));
-    const baseOffset = settings.themeBaseOffset || 0;
-    activeTheme = THEMES[(baseOffset + W) % THEMES.length].id;
-  }
+  const activeTheme = computeRotatedThemeId(THEMES, settings);
 
   applyTheme(activeTheme, false);
   renderThemeGrid();
@@ -116,7 +128,6 @@ async function init() {
     enterEmergencyMode(pendingEmergencyInfo);
   }
   restoreTimers();
-  setupHoursWarning();
   renderWeeklyCompletion();
   setupKeyboardShortcuts();
 
@@ -132,6 +143,10 @@ async function init() {
     renderWeeklyCompletion();
   });
 
+  let isWindowFocused = document.hasFocus();
+  window.addEventListener('focus', () => { isWindowFocused = true; window.lastActivity = Date.now(); });
+  window.addEventListener('blur',  () => { isWindowFocused = false; });
+
   document.addEventListener('mousemove', () => { window.lastActivity = Date.now(); });
   document.addEventListener('keydown',   () => { window.lastActivity = Date.now(); });
   document.addEventListener('click',     () => closeAllMenus());
@@ -140,9 +155,10 @@ async function init() {
   // Tell main process we're ready — triggers emergency-mode event if needed
   await emit('renderer-ready');
 
-  // Idle detection: if window has been unfocused for >1 min, minimize to tray
+  // Idle detection (FUNC-06): if visible window has been unfocused & idle for >1 min, minimize to tray
+  // Never fire while document.hidden is true (already hidden in tray) to avoid overlay spam.
   setInterval(() => {
-    if (document.hidden && Date.now() - window.lastActivity > 60 * 1000) {
+    if (!isWindowFocused && !document.hidden && Date.now() - window.lastActivity > 60 * 1000) {
       window.lastActivity = Date.now();
       invoke('minimize_to_tray').catch(() => {});
     }
@@ -156,14 +172,16 @@ async function init() {
     if (rollover.dayChanged) {
       lastKnownToday = rollover.nextKnownToday;
 
-      // Recalculate weekly theme rotation on day change
+      // Recalculate weekly theme rotation on day change (safe non-negative modulo)
       if (settings.autoRotateTheme !== false) {
-        const W = Math.floor((Date.now() - installedAt) / (1000 * 3600 * 24 * 7));
-        const baseOffset = settings.themeBaseOffset || 0;
-        const activeTheme = THEMES[(baseOffset + W) % THEMES.length].id;
+        const activeTheme = computeRotatedThemeId(THEMES, settings);
         applyTheme(activeTheme, false);
         renderThemeGrid();
       }
+
+      // FUNC-04: Reset Pomodoro daily focus counters at midnight
+      timersModule.resetPomodoroDailyStats(pomodoroState, realToday);
+      persistPomodoroState();
 
       // If user was viewing the old "today", move them to the new today automatically
       if (rollover.shouldMoveCurrentDate && !store.isEmergencyMode) {
@@ -174,6 +192,11 @@ async function init() {
         loadSheetForDate(currentDate);
         renderWeeklyCompletion();
       }
+
+      if (isCleanSlateMode) {
+        refreshCleanSlateTaskOptions();
+      }
+      renderPomodoroUI();
     }
   }, 60000);
   } catch (err) {
@@ -247,8 +270,9 @@ function setupStaticListeners() {
   if (exitCleanSlateBtn) exitCleanSlateBtn.addEventListener('click', () => toggleCleanSlateMode());
   
   document.getElementById('cleanSlateTaskSelect')?.addEventListener('change', () => onCleanSlateTaskSelectChange());
-  document.getElementById('cleanSlateCustomInput')?.addEventListener('input', () => syncCleanSlateTaskEditToRow());
-  document.getElementById('cleanSlateProjectSelect')?.addEventListener('change', () => syncCleanSlateTaskEditToRow());
+  document.getElementById('cleanSlateCustomInput')?.addEventListener('input', () => syncCleanSlateTaskEditToRowDebounced());
+  document.getElementById('cleanSlateCustomInput')?.addEventListener('blur', () => flushCleanSlateTaskEdit());
+  document.getElementById('cleanSlateProjectSelect')?.addEventListener('change', () => flushCleanSlateTaskEdit());
   document.getElementById('cleanSlateStartPauseBtn')?.addEventListener('click', () => cleanSlateToggleTimer());
   document.getElementById('cleanSlateRingWrap')?.addEventListener('click', () => cleanSlateToggleTimer());
   document.getElementById('cleanSlateLogBtn')?.addEventListener('click', () => cleanSlateLogFocus());
@@ -287,27 +311,45 @@ function setupStaticListeners() {
   document.getElementById('settingProjectMode').addEventListener('change', () => syncProjectModeFromSettings());
   document.getElementById('settingDetailedMode').addEventListener('change', () => syncDetailedModeFromSettings());
 
-  // M3 Dynamic Color controls
+  // M3 Dynamic Color controls (FUNC-02: persist immediately so HUD & restarts stay in sync)
+  let customSeedSaveTimer = null;
+  const persistAppearanceChange = (debounced = false) => {
+    if (store.isEmergencyMode) return;
+    store.settings = settings;
+    const doSave = () => invoke('save_settings', { settings }).catch(err => console.error('save_settings failed:', err));
+    if (debounced) {
+      clearTimeout(customSeedSaveTimer);
+      customSeedSaveTimer = setTimeout(doSave, 250);
+    } else {
+      doSave();
+    }
+  };
   const schemeModeEl = document.getElementById('settingSchemeMode');
   if (schemeModeEl) {
     schemeModeEl.addEventListener('change', (e) => {
+      if (store.isEmergencyMode) return;
       settings.schemeMode = e.target.value;
       applyTheme(currentActiveTheme, false);
+      persistAppearanceChange(false);
     });
   }
   const customSeedToggleEl = document.getElementById('settingCustomSeedToggle');
   if (customSeedToggleEl) {
     customSeedToggleEl.addEventListener('change', (e) => {
+      if (store.isEmergencyMode) return;
       settings.customSeedEnabled = e.target.checked;
       applyTheme(currentActiveTheme, false);
+      persistAppearanceChange(false);
     });
   }
   const customSeedColorEl = document.getElementById('settingCustomSeedColor');
   if (customSeedColorEl) {
     customSeedColorEl.addEventListener('input', (e) => {
+      if (store.isEmergencyMode) return;
       settings.customSeedColor = e.target.value;
       if (settings.customSeedEnabled) {
         applyTheme(currentActiveTheme, false);
+        persistAppearanceChange(true);
       }
     });
   }
@@ -338,14 +380,15 @@ async function setupEventListeners() {
   });
 
   store.on('hud-entry-added', async (payload) => {
+    const reqTimerId = payload?.row?.timerId;
     if (store.isEmergencyMode) {
-      emit('hud-entry-failed', { error: 'Read-only mode' });
+      emit('hud-entry-failed', { error: 'Read-only mode', timerId: reqTimerId });
       return;
     }
 
     const validation = validateHudPayload(payload);
     if (!validation.isValid) {
-      emit('hud-entry-failed', { error: validation.error });
+      emit('hud-entry-failed', { error: validation.error, timerId: reqTimerId });
       return;
     }
     const safeRow = validation.safeRow;
@@ -355,9 +398,11 @@ async function setupEventListeners() {
       onDataChange();
       const ok = await saveCurrentSheet();
       if (ok) {
-        emit('hud-entry-saved', { date: payload.date });
+        if (isCleanSlateMode) refreshCleanSlateTaskOptions();
+        emit('hud-entry-saved', { date: payload.date, timerId: safeRow.timerId });
+        showToast('⚡ Quick log entry added');
       } else {
-        emit('hud-entry-failed', { error: lastSaveError || 'Failed to save timesheet' });
+        emit('hud-entry-failed', { error: lastSaveError || 'Failed to save timesheet', timerId: safeRow.timerId });
       }
     } else {
       if (!sheets[payload.date]) sheets[payload.date] = [];
@@ -366,9 +411,10 @@ async function setupEventListeners() {
       const ok = await flushSheetsToDisk();
       if (ok) {
         renderWeeklyCompletion();
-        emit('hud-entry-saved', { date: payload.date });
+        emit('hud-entry-saved', { date: payload.date, timerId: safeRow.timerId });
+        showToast('⚡ Quick log entry added');
       } else {
-        emit('hud-entry-failed', { error: lastSaveError || 'Failed to save timesheet' });
+        emit('hud-entry-failed', { error: lastSaveError || 'Failed to save timesheet', timerId: safeRow.timerId });
       }
     }
   });
@@ -423,7 +469,7 @@ function renderWeeklyCompletion() {
     const chip = document.createElement('span');
     chip.className = `weekly-day-chip ${cls}`.trim();
     chip.innerHTML = `<span>${abbr}</span><span class="chip-status"></span>`;
-    chip.title = `${abbr} ${dateStr}: ${hours.toFixed(1)}h / ${minHours}h`;
+    chip.title = `${abbr} ${dateStr}: ${formatHours(hours)}h / ${formatHours(minHours)}h`;
 
     // Add active styling or visual cue if this chip represents the currently active/selected date
     if (dateStr === currentDate) {
@@ -639,7 +685,9 @@ async function saveSettings() {
   store.settings = settings;
   try {
     await invoke('save_settings', { settings });
-    applyTheme(settings.theme || currentActiveTheme, false);
+    // FUNC-02: Preserve/recompute active rotated theme instead of reverting to stale settings.theme
+    const activeTheme = computeRotatedThemeId(THEMES, settings);
+    applyTheme(activeTheme, false);
     showToast('Settings saved ✓');
   } catch (err) {
     console.error('save_settings failed:', err);
@@ -751,6 +799,8 @@ function copyDescription() {
     const btn = document.getElementById('descCopyBtn');
     btn.textContent = '✓ Copied';
     setTimeout(() => { btn.textContent = '⧉ Copy'; }, 1500);
+  }).catch(() => {
+    showToast('⚠ Failed to copy description to clipboard');
   });
 }
 
@@ -758,6 +808,13 @@ function copyDescription() {
 function loadSheetForDate(date) {
   document.getElementById('timesheetBody').innerHTML = '';
   rowCounter = 0;
+  // FUNC-07: Reset bulk selection bar when switching dates
+  const selectAllCheck = document.getElementById('selectAllCheck');
+  if (selectAllCheck) {
+    selectAllCheck.checked = false;
+    selectAllCheck.indeterminate = false;
+  }
+  document.getElementById('selectionActions')?.classList.add('hidden');
   const rows = sheets[date] || [];
   if (rows.length === 0) addRow();
   else rows.forEach(r => addRow(r));
@@ -1104,11 +1161,9 @@ function updateTotals() {
   regular  = Math.round(regular * 100) / 100;
   overtime = Math.round(overtime * 100) / 100;
   const total = Math.round((regular + overtime) * 100) / 100;
-  document.getElementById('regularHours').textContent      = regular.toFixed(1) + 'h';
-  document.getElementById('overtimeHours').textContent     = overtime.toFixed(1) + 'h';
-  document.getElementById('footerTotal').textContent       = total.toFixed(1) + 'h';
-  const totalDisplay = document.getElementById('totalHoursDisplay');
-  if (totalDisplay) totalDisplay.textContent = total.toFixed(1) + 'h';
+  document.getElementById('regularHours').textContent      = formatHours(regular) + 'h';
+  document.getElementById('overtimeHours').textContent     = formatHours(overtime) + 'h';
+  document.getElementById('footerTotal').textContent       = formatHours(total) + 'h';
   return total;
 }
 
@@ -1157,6 +1212,9 @@ function deleteCheckedRows() {
   selectAllCheck.checked = false;
   selectAllCheck.indeterminate = false;
   document.getElementById('selectionActions').classList.add('hidden');
+  if (document.querySelectorAll('#timesheetBody tr').length === 0) {
+    addRow();
+  }
   onDataChange();
   saveCurrentSheet();
 }
@@ -1179,6 +1237,18 @@ function deleteRow(timerId) {
   if (!tr) return;
   stopTimer(timerId, true);
   tr.remove();
+  // FUNC-07: Sync selection bar & ensure at least one blank row remains
+  const remaining = document.querySelectorAll('#timesheetBody .row-checkbox');
+  const checked = document.querySelectorAll('#timesheetBody .row-checkbox:checked');
+  const selectAllCheck = document.getElementById('selectAllCheck');
+  if (selectAllCheck) {
+    selectAllCheck.indeterminate = checked.length > 0 && checked.length < remaining.length;
+    selectAllCheck.checked = checked.length === remaining.length && remaining.length > 0;
+  }
+  updateSelectionBar();
+  if (document.querySelectorAll('#timesheetBody tr').length === 0) {
+    addRow();
+  }
   onDataChange();
   saveCurrentSheet();
 }
@@ -1211,8 +1281,19 @@ function updateTimerDisplay(timerId) {
 }
 
 let cleanSlateActiveTimerId = 'new';
-let pomodoroState = timersModule.createPomodoroState();
+let cleanSlateCustomPrefix = null; // Preserves custom [Tag] prefixes not in the 5-item dropdown
+let cleanSlateTaskSyncTimer = null;
+let pomodoroState = timersModule.createPomodoroState({}, getTodayString());
 let pomodoroIntervalId = null;
+
+function persistPomodoroState() {
+  if (store.isEmergencyMode) return;
+  const serialized = timersModule.serializePomodoroState(pomodoroState, getTodayString());
+  if (!serialized) return;
+  timers.__pomodoro = serialized;
+  store.timers = timers;
+  api.saveTimers(timers).catch(err => console.error('save_timers (pomodoro) failed:', err));
+}
 
 function getPomodoroConfigFromSettings() {
   return {
@@ -1229,8 +1310,16 @@ function getPomodoroConfigFromSettings() {
 
 function initPomodoroFromSettings() {
   const cfg = getPomodoroConfigFromSettings();
-  timersModule.updatePomodoroConfig(pomodoroState, cfg);
+  const today = getTodayString();
+  if (timers && timers.__pomodoro) {
+    pomodoroState = timersModule.hydratePomodoroState(timers.__pomodoro, cfg, today, Date.now());
+  } else {
+    pomodoroState = timersModule.createPomodoroState(cfg, today);
+  }
   syncPomodoroConfigInputsFromState();
+  if (pomodoroState.running) {
+    startPomodoroTicker();
+  }
   renderPomodoroUI();
 }
 
@@ -1301,6 +1390,7 @@ function applyPomodoroPreset(presetId) {
   });
   syncPomodoroConfigInputsFromState();
   persistPomodoroConfigToSettings();
+  persistPomodoroState();
   renderPomodoroUI();
   showToast(`🍅 Applied ${preset.name} preset`);
 }
@@ -1319,6 +1409,7 @@ function onPomodoroConfigInputChanged() {
   timersModule.updatePomodoroConfig(pomodoroState, newCfg);
   syncPomodoroConfigInputsFromState();
   persistPomodoroConfigToSettings();
+  persistPomodoroState();
   renderPomodoroUI();
 }
 
@@ -1396,11 +1487,20 @@ function onPomodoroPhaseComplete() {
   } else {
     stopPomodoroTicker();
   }
+  persistPomodoroState();
   renderPomodoroUI();
 }
 
-function toggleCleanSlateMode() {
-  isCleanSlateMode = !isCleanSlateMode;
+function toggleCleanSlateMode(forceState = null) {
+  const target = typeof forceState === 'boolean' ? forceState : !isCleanSlateMode;
+  if (target === isCleanSlateMode) {
+    // If already in Pomodoro mode and user clicks sidebar button from another view, switch to timesheet view
+    if (target && !document.getElementById('view-timesheet')?.classList.contains('active')) {
+      switchView('timesheet');
+    }
+    return;
+  }
+  isCleanSlateMode = target;
   store.isCleanSlateMode = isCleanSlateMode;
   const tableContainer = document.querySelector('.table-container');
   const tableFooter = document.querySelector('.table-footer');
@@ -1409,6 +1509,10 @@ function toggleCleanSlateMode() {
   const cleanSlateBtn = document.getElementById('cleanSlateBtn');
 
   if (isCleanSlateMode) {
+    // FUNC-04: Always switch to timesheet view so Pomodoro card is immediately visible
+    if (!document.getElementById('view-timesheet')?.classList.contains('active')) {
+      switchView('timesheet');
+    }
     tableContainer?.classList.add('hidden');
     tableFooter?.classList.add('hidden');
     weeklyCompletion?.classList.add('hidden');
@@ -1418,6 +1522,7 @@ function toggleCleanSlateMode() {
     refreshCleanSlateTaskOptions();
     renderPomodoroUI();
   } else {
+    flushCleanSlateTaskEdit();
     tableContainer?.classList.remove('hidden');
     tableFooter?.classList.remove('hidden');
     weeklyCompletion?.classList.remove('hidden');
@@ -1474,8 +1579,10 @@ function onCleanSlateTaskSelectChange() {
   const val = select?.value || 'new';
 
   cleanSlateActiveTimerId = val;
+  cleanSlateCustomPrefix = null;
 
   if (val === 'new') {
+    if (projectSelect) projectSelect.value = '';
     if (customInput && !pomodoroState.running) {
       customInput.placeholder = 'What are you focusing on right now?...';
     }
@@ -1485,9 +1592,18 @@ function onCleanSlateTaskSelectChange() {
       const rawText = tr.querySelector('.task-input')?.value || '';
       const match = rawText.match(/^\[(.*?)\]\s*(.*)$/);
       if (match) {
-        if (projectSelect) projectSelect.value = match[1] || 'General';
-        if (customInput) customInput.value = match[2] || rawText;
+        const tag = match[1] || '';
+        const hasOption = projectSelect && Array.from(projectSelect.options).some(o => o.value === tag);
+        if (hasOption) {
+          projectSelect.value = tag;
+        } else {
+          // Preserve custom [Tag] prefix not in the dropdown
+          if (projectSelect) projectSelect.value = '';
+          cleanSlateCustomPrefix = tag;
+        }
+        if (customInput) customInput.value = match[2] ?? '';
       } else {
+        if (projectSelect) projectSelect.value = '';
         if (customInput) customInput.value = rawText;
       }
     }
@@ -1495,20 +1611,44 @@ function onCleanSlateTaskSelectChange() {
   renderPomodoroUI();
 }
 
-function syncCleanSlateTaskEditToRow() {
+function formatCleanSlateTaskText(rawDesc, selectedProject, preservedPrefix) {
+  const desc = (rawDesc || '').trim();
+  const tag = selectedProject || preservedPrefix || '';
+  if (!desc) return '';
+  return tag ? `[${tag}] ${desc}` : desc;
+}
+
+function applyCleanSlateTaskEditToRow(shouldSave = true) {
   if (cleanSlateActiveTimerId === 'new') return;
   const tr = document.querySelector(`tr[data-timer-id="${cleanSlateActiveTimerId}"]`);
   if (!tr) return;
   const customInput = document.getElementById('cleanSlateCustomInput');
   const projectSelect = document.getElementById('cleanSlateProjectSelect');
-  const taskDesc = customInput?.value.trim() || 'Focus Session';
-  const proj = projectSelect?.value || 'General';
+  const selectedProj = projectSelect?.value || '';
+  if (selectedProj) cleanSlateCustomPrefix = null;
+  const rawDesc = customInput?.value || '';
+  // FUNC-03: Do not overwrite with "[General] Focus Session" while user clears text to retype
+  if (!rawDesc.trim()) return;
   const taskInput = tr.querySelector('.task-input');
   if (taskInput) {
-    taskInput.value = `[${proj}] ${taskDesc}`;
+    taskInput.value = formatCleanSlateTaskText(rawDesc, selectedProj, cleanSlateCustomPrefix);
     onDataChangeDebounced();
-    saveCurrentSheet();
+    if (shouldSave) saveCurrentSheet();
   }
+}
+
+function syncCleanSlateTaskEditToRowDebounced() {
+  applyCleanSlateTaskEditToRow(false);
+  clearTimeout(cleanSlateTaskSyncTimer);
+  cleanSlateTaskSyncTimer = setTimeout(() => {
+    applyCleanSlateTaskEditToRow(true);
+  }, 300);
+}
+
+function flushCleanSlateTaskEdit() {
+  clearTimeout(cleanSlateTaskSyncTimer);
+  cleanSlateTaskSyncTimer = null;
+  applyCleanSlateTaskEditToRow(true);
 }
 
 function ensureActiveFocusTaskRow() {
@@ -1523,8 +1663,8 @@ function ensureActiveFocusTaskRow() {
   }
 
   const taskDesc = customInput?.value.trim() || 'Focus Session';
-  const proj = projectSelect?.value || 'General';
-  const formattedTask = `[${proj}] ${taskDesc}`;
+  const proj = projectSelect?.value || '';
+  const formattedTask = formatCleanSlateTaskText(taskDesc, proj, cleanSlateCustomPrefix) || 'Focus Session';
 
   // Reuse a single empty row if today's sheet only has the default blank row
   const allRows = Array.from(document.querySelectorAll('#timesheetBody tr'));
@@ -1555,7 +1695,7 @@ function cleanSlateToggleTimer() {
   if (store.isEmergencyMode) return;
 
   const wasRunning = pomodoroState.running;
-  if (!wasRunning && pomodoroState.phase === 'work') {
+  if (!wasRunning && pomodoroState.phase === 'work' && currentDate === getTodayString()) {
     const select = document.getElementById('cleanSlateTaskSelect');
     if ((select?.value || 'new') === 'new') {
       ensureActiveFocusTaskRow();
@@ -1571,12 +1711,14 @@ function cleanSlateToggleTimer() {
     stopPomodoroTicker();
     showToast(`⏸ Timer paused`);
   }
+  persistPomodoroState();
   renderPomodoroUI();
 }
 
 function onPomodoroReset() {
   timersModule.resetPomodoroPhase(pomodoroState);
   stopPomodoroTicker();
+  persistPomodoroState();
   renderPomodoroUI();
   showToast('↺ Pomodoro phase reset');
 }
@@ -1584,6 +1726,7 @@ function onPomodoroReset() {
 function onPomodoroSkip() {
   const result = timersModule.advancePomodoroPhase(pomodoroState, false, Date.now());
   stopPomodoroTicker();
+  persistPomodoroState();
   renderPomodoroUI();
   const nextLabel = timersModule.POMODORO_PHASES[result.nextPhase]?.label || 'Next Phase';
   showToast(`⏭ Skipped to ${nextLabel}`);
@@ -1593,6 +1736,7 @@ function onPomodoroPhaseTabClick(targetPhase) {
   if (!targetPhase || targetPhase === pomodoroState.phase) return;
   timersModule.switchPomodoroPhase(pomodoroState, targetPhase);
   stopPomodoroTicker();
+  persistPomodoroState();
   renderPomodoroUI();
 }
 
@@ -1601,21 +1745,52 @@ function logPomodoroSecondsToSheet(focusSecs, isAuto = false) {
   const secs = Math.max(0, Number(focusSecs) || 0);
   if (secs <= 0) return 0;
 
-  const tr = ensureActiveFocusTaskRow();
-  if (!tr) return 0;
+  const roundedHours = timersModule.calculatePomodoroLogHours(secs, settings.hourIncrement);
+  const today = getTodayString();
 
-  const roundedHours = timersModule.calculateRoundedHours(secs * 1000, settings.hourIncrement);
-  const input = tr.querySelector('.hours-input');
-  if (input) {
-    const existing = parseFloat(input.value) || 0;
-    const clamped = Math.min(24, Math.max(0, Math.round((existing + roundedHours) * 100) / 100));
-    input.value = parseFloat(clamped.toFixed(2));
+  // FUNC-03: Always log Pomodoro focus time to TODAY's sheet, even if viewing a historical date
+  if (currentDate === today) {
+    const tr = ensureActiveFocusTaskRow();
+    if (!tr) return 0;
+    const input = tr.querySelector('.hours-input');
+    if (input) {
+      const existing = parseFloat(input.value) || 0;
+      const clamped = Math.min(24, Math.max(0, Math.round((existing + roundedHours) * 100) / 100));
+      input.value = parseFloat(clamped.toFixed(2));
+    }
+    onDataChange();
+    saveCurrentSheet();
+  } else {
+    const customInput = document.getElementById('cleanSlateCustomInput');
+    const projectSelect = document.getElementById('cleanSlateProjectSelect');
+    const formattedTask = formatCleanSlateTaskText(
+      customInput?.value.trim() || 'Focus Session',
+      projectSelect?.value || '',
+      cleanSlateCustomPrefix
+    ) || 'Focus Session';
+    if (!sheets[today]) sheets[today] = [];
+    const existingRow = sheets[today].find(r => r.task === formattedTask);
+    if (existingRow) {
+      existingRow.hours = Math.min(24, Math.max(0, Math.round(((parseFloat(existingRow.hours) || 0) + roundedHours) * 100) / 100));
+    } else {
+      sheets[today].push({
+        timerId: generateId(),
+        task: formattedTask,
+        hours: roundedHours,
+        ot: false,
+        ticketNum: '',
+        description: '',
+      });
+    }
+    store.sheets = sheets;
+    flushSheetsToDisk();
+    renderWeeklyCompletion();
+    checkHoursWarning();
   }
-  onDataChange();
-  saveCurrentSheet();
+
   if (!isAuto) {
     const mins = Math.max(1, Math.round(secs / 60));
-    showToast(`✓ Logged ${roundedHours}h (${mins}m focus) to sheet`);
+    showToast(`✓ Logged ${formatHours(roundedHours)}h (${mins}m focus) to today's sheet`);
   }
   return roundedHours;
 }
@@ -1629,13 +1804,11 @@ function cleanSlateLogFocus() {
     pomodoroState.loggedWorkSecsInPhase = (pomodoroState.loggedWorkSecsInPhase || 0) + unloggedSecs;
     pomodoroState.totalFocusSecsToday = (pomodoroState.totalFocusSecsToday || 0) + unloggedSecs;
     logPomodoroSecondsToSheet(unloggedSecs, false);
+    persistPomodoroState();
     renderPomodoroUI();
   } else {
-    // Log one full configured Focus block if clicked before starting or during break
-    const blockSecs = pomodoroState.config.workMinutes * 60;
-    pomodoroState.totalFocusSecsToday = (pomodoroState.totalFocusSecsToday || 0) + blockSecs;
-    logPomodoroSecondsToSheet(blockSecs, false);
-    renderPomodoroUI();
+    // FUNC-03: Never silently log phantom unworked blocks when unloggedSecs === 0
+    showToast('No unlogged focus time yet — run a Focus session first', 3000);
   }
 }
 
@@ -1790,8 +1963,12 @@ function restoreTimers() {
 
 
 async function exportCSV() {
-  saveCurrentSheet();
+  await saveCurrentSheet();
   const rows    = collectRows();
+  if (rows.length === 0) {
+    showToast('No logged tasks to export for this date');
+    return;
+  }
   const [y, m, d] = currentDate.split('-');
   const dateStr = `${y}-${m}-${d}`;
 
@@ -1805,13 +1982,11 @@ async function exportCSV() {
 
   const lines = [headers.join(',')];
   rows.forEach(r => {
-    // Initialize the row structure matching the header count/order
     const cols = [];
     cols.push(sanitizeCsvCell(r.task));
     cols.push(r.hours);
     cols.push(r.ot ? 'Yes' : 'No');
 
-    // Dynamically add ticket and description columns in the correct order
     if (hasTicket) {
       cols.push(sanitizeCsvCell(r.ticketNum));
     }
@@ -1822,10 +1997,15 @@ async function exportCSV() {
   });
 
   const contentWithBOM = '\uFEFF' + lines.join('\r\n');
-  const result = await invoke('export_csv', {
-    payload: { content: contentWithBOM, date: dateStr }
-  });
-  if (result.success) showToast(`Exported ✓`);
+  try {
+    const result = await invoke('export_csv', {
+      payload: { content: contentWithBOM, date: dateStr }
+    });
+    if (result?.success) showToast(`Exported ✓`);
+  } catch (err) {
+    console.error('export_csv failed:', err);
+    showToast(`⚠ Export failed: ${err?.message || err}`, 5000);
+  }
 }
 
 // ---- Date Range Timesheet Viewer ----
@@ -1834,47 +2014,27 @@ function initDateRangeViewer() {
   const toEl = document.getElementById('rangeToDate');
   if (!fromEl || !toEl) return;
 
-  const today = new Date();
-  const monday = getMondayDate(today);
-  const sunday = getSundayDate(today);
-
-  if (!fromEl.value) fromEl.value = formatDateForInput(monday);
-  if (!toEl.value) toEl.value = formatDateForInput(sunday);
+  const todayStr = getTodayString();
+  if (!fromEl.value) fromEl.value = getWeekMonday(todayStr);
+  if (!toEl.value) toEl.value = getWeekSunday(todayStr);
 
   renderDateRangeTimesheets();
-}
-
-function getMondayDate(d) {
-  const date = new Date(d);
-  const day = date.getDay();
-  const diff = date.getDate() - day + (day === 0 ? -6 : 1);
-  return new Date(date.setDate(diff));
-}
-
-function getSundayDate(d) {
-  const monday = getMondayDate(d);
-  const sunday = new Date(monday);
-  sunday.setDate(monday.getDate() + 6);
-  return sunday;
-}
-
-function formatDateForInput(d) {
-  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
 }
 
 function setRangePreset(preset) {
   const fromEl = document.getElementById('rangeFromDate');
   const toEl = document.getElementById('rangeToDate');
-  const today = new Date();
+  const todayStr = getTodayString();
+  const today = new Date(todayStr + 'T12:00:00');
 
   if (preset === 'this-week') {
-    fromEl.value = formatDateForInput(getMondayDate(today));
-    toEl.value = formatDateForInput(getSundayDate(today));
+    fromEl.value = getWeekMonday(todayStr);
+    toEl.value = getWeekSunday(todayStr);
   } else if (preset === 'this-month') {
-    const firstDay = new Date(today.getFullYear(), today.getMonth(), 1);
-    const lastDay = new Date(today.getFullYear(), today.getMonth() + 1, 0);
-    fromEl.value = formatDateForInput(firstDay);
-    toEl.value = formatDateForInput(lastDay);
+    const firstDay = new Date(today.getFullYear(), today.getMonth(), 1, 12);
+    const lastDay = new Date(today.getFullYear(), today.getMonth() + 1, 0, 12);
+    fromEl.value = formatDate(firstDay);
+    toEl.value = formatDate(lastDay);
   }
   renderDateRangeTimesheets();
 }
@@ -1894,21 +2054,20 @@ function renderDateRangeTimesheets() {
     return;
   }
 
-  const fromDate = new Date(fromStr + 'T00:00:00');
-  const toDate = new Date(toStr + 'T23:59:59');
-
-  if (isNaN(fromDate.getTime()) || isNaN(toDate.getTime())) {
+  // FUNC-05: Parse all dates at fixed noon (T12:00:00) to avoid DST boundary drift
+  const spanDays = diffDaysInclusive(fromStr, toStr);
+  if (Number.isNaN(spanDays)) {
     container.innerHTML = `<div class="empty-state"><p>Invalid date range selected.</p></div>`;
     return;
   }
 
-  if (fromDate > toDate) {
+  if (spanDays < 1) {
     container.innerHTML = `<div class="empty-state"><p>Start date must be on or before end date.</p></div>`;
     return;
   }
 
   // Prevent browser hangs on massive ranges
-  if ((toDate - fromDate) / (1000 * 60 * 60 * 24) > 366) {
+  if (spanDays > 366) {
     container.innerHTML = `<div class="empty-state"><p>Date range too large. Maximum is 366 days.</p></div>`;
     return;
   }
@@ -1918,11 +2077,12 @@ function renderDateRangeTimesheets() {
   let daysCount = 0;
   const activeDays = [];
 
-  // Iterate dates
-  const curr = new Date(fromDate);
-  while (curr <= toDate) {
-    const dateStr = formatDateForInput(curr);
-    const dayRows = (sheets[dateStr] || []).filter(r => (r.task || '').trim().length > 0 || r.hours > 0);
+  // Iterate dates safely at fixed noon
+  for (let i = 0; i < spanDays; i++) {
+    const dateStr = shiftDateStr(fromStr, i);
+    const dayRows = (sheets[dateStr] || []).filter(
+      r => (r.task || '').trim().length > 0 || (parseFloat(r.hours) || 0) > 0 || (r.ticketNum || '').trim().length > 0 || (r.description || '').trim().length > 0
+    );
     if (dayRows.length > 0) {
       let dayReg = 0;
       let dayOT = 0;
@@ -1936,21 +2096,23 @@ function renderDateRangeTimesheets() {
       daysCount++;
       activeDays.push({
         dateStr,
-        dateObj: new Date(curr),
+        dateObj: new Date(dateStr + 'T12:00:00'),
         rows: dayRows,
         regHours: dayReg,
         otHours: dayOT,
         totalHours: dayReg + dayOT
       });
     }
-    curr.setDate(curr.getDate() + 1);
   }
+
+  const restDays = Math.max(0, spanDays - daysCount);
 
   if (activeDays.length === 0) {
     container.innerHTML = `
       <div class="empty-state">
-        <span class="empty-icon">🗓️</span>
-        <p>No timesheets logged between ${escHtml(fromStr)} and ${escHtml(toStr)}</p>
+        <span class="empty-icon">🌿</span>
+        <p>Rest &amp; Recharge — no work logged between ${escHtml(fromStr)} and ${escHtml(toStr)}</p>
+        <p class="empty-sub">Every unlogged day is a guilt-free rest period.</p>
       </div>`;
     return;
   }
@@ -1962,16 +2124,20 @@ function renderDateRangeTimesheets() {
         <span class="range-stat-val">${daysCount} days</span>
       </div>
       <div class="range-summary-stat">
+        <span class="range-stat-label">Rest &amp; Recharge</span>
+        <span class="range-stat-val">${restDays} days</span>
+      </div>
+      <div class="range-summary-stat">
         <span class="range-stat-label">Regular Hours</span>
-        <span class="range-stat-val">${(totalHours - totalOT).toFixed(1)}h</span>
+        <span class="range-stat-val">${formatHours(totalHours - totalOT)}h</span>
       </div>
       <div class="range-summary-stat">
         <span class="range-stat-label">Overtime Hours</span>
-        <span class="range-stat-val" style="color:var(--ot);">${totalOT.toFixed(1)}h</span>
+        <span class="range-stat-val range-stat-ot">${formatHours(totalOT)}h</span>
       </div>
       <div class="range-summary-stat">
         <span class="range-stat-label">Total Range Hours</span>
-        <span class="range-stat-val">${totalHours.toFixed(1)}h</span>
+        <span class="range-stat-val">${formatHours(totalHours)}h</span>
       </div>
     </div>`;
 
@@ -1984,9 +2150,9 @@ function renderDateRangeTimesheets() {
             <span>📅 ${dayName}</span>
           </div>
           <div class="range-day-badges">
-            <span class="range-badge total">${day.totalHours.toFixed(1)}h Total</span>
-            ${day.otHours > 0 ? `<span class="range-badge ot">${day.otHours.toFixed(1)}h OT</span>` : ''}
-            <button class="btn-secondary jump-to-date-btn" data-date="${day.dateStr}" style="padding: 3px 8px; font-size: 11px; margin-left: 6px;">
+            <span class="range-badge total">${formatHours(day.totalHours)}h Total</span>
+            ${day.otHours > 0 ? `<span class="range-badge ot">${formatHours(day.otHours)}h OT</span>` : ''}
+            <button class="btn-secondary jump-to-date-btn" data-date="${day.dateStr}">
               Edit Date ↵
             </button>
           </div>
@@ -1996,11 +2162,11 @@ function renderDateRangeTimesheets() {
           <thead>
             <tr>
               <th>Task</th>
-              <th style="width:70px;">Hours</th>
-              <th style="width:50px;">OT</th>
-              <th style="width:100px;">Ticket #</th>
-              <th style="width:90px;text-align:center;">Description</th>
-              <th style="width:65px;text-align:center;">Action</th>
+              <th class="range-col-hours">Hours</th>
+              <th class="range-col-ot">OT</th>
+              <th class="range-col-ticket">Ticket #</th>
+              <th class="range-col-desc">Description</th>
+              <th class="range-col-action">Action</th>
             </tr>
           </thead>
           <tbody>`;
@@ -2009,15 +2175,15 @@ function renderDateRangeTimesheets() {
       const hasDesc = (r.description || '').trim().length > 0;
       html += `
         <tr>
-          <td style="font-weight:500;">${escHtml(r.task || '')}</td>
-          <td style="font-family:var(--font-mono);">${Number(r.hours || 0)}</td>
-          <td>${r.ot ? '<span style="color:var(--ot);font-weight:600;">Yes</span>' : 'No'}</td>
-          <td style="font-family:var(--font-mono);">${escHtml(r.ticketNum || '')}</td>
-          <td style="text-align:center;">
-            ${hasDesc ? `<button class="desc-btn has-desc open-range-desc-btn" data-desc="${escHtml(r.description)}" title="View Description" style="margin: 0 auto;">📝</button>` : '<span style="color:var(--text-3); font-size:11px;">—</span>'}
+          <td class="range-cell-task">${escHtml(r.task || '')}</td>
+          <td class="range-cell-mono">${formatHours(r.hours || 0)}</td>
+          <td>${r.ot ? '<span class="range-cell-ot">Yes</span>' : 'No'}</td>
+          <td class="range-cell-mono">${escHtml(r.ticketNum || '')}</td>
+          <td class="range-cell-center">
+            ${hasDesc ? `<button class="desc-btn has-desc open-range-desc-btn" data-desc="${escHtml(r.description)}" title="View Description">📝</button>` : '<span class="range-cell-empty">—</span>'}
           </td>
-          <td style="text-align:center;">
-            <button class="btn-secondary range-copy-task-btn" data-task="${escHtml(r.task || '')}" style="padding: 3px 8px; font-size: 11px;">Copy</button>
+          <td class="range-cell-center">
+            <button class="btn-secondary range-copy-task-btn" data-task="${escHtml(r.task || '')}">Copy</button>
           </td>
         </tr>`;
     });
@@ -2030,14 +2196,16 @@ function renderDateRangeTimesheets() {
 
   container.innerHTML = html;
 
-  // Bind Jump to Date buttons
+  // Bind Jump to Date buttons (FUNC-04 & FUNC-09: save current sheet & exit Pomodoro mode)
   container.querySelectorAll('.jump-to-date-btn').forEach(btn => {
     btn.addEventListener('click', () => {
+      saveCurrentSheet();
       const date = btn.dataset.date;
       currentDate = date;
       store.currentDate = currentDate;
       document.getElementById('selectedDate').value = date;
       loadSheetForDate(date);
+      if (isCleanSlateMode) toggleCleanSlateMode(false);
       switchView('timesheet');
     });
   });
@@ -2062,6 +2230,8 @@ function renderDateRangeTimesheets() {
         const orig = btn.textContent;
         btn.textContent = '✓ Copied';
         setTimeout(() => { btn.textContent = orig; }, 1500);
+      }).catch(() => {
+        showToast('⚠ Failed to copy task to clipboard');
       });
     });
   });
@@ -2070,22 +2240,15 @@ function renderDateRangeTimesheets() {
 // ---- Hours Warning ----
 let isWarningBannerActive = false;
 
-function setupHoursWarning() {
-  // check-hours-warning is wired via listen() in setupEventListeners() from the Rust scheduler.
-  // Duplicate interval removed.
-}
-
 function checkHoursWarning() {
-  if (currentDate !== getTodayString()) {
-    hideBanner(); // M3: hide banner when leaving today
-    return;
-  }
+  const today = getTodayString();
   const now = new Date();
   const [wh, wm]    = (settings.warningTime || '16:30').split(':').map(Number);
   const warningMins = wh * 60 + wm;
   const currentMins = now.getHours() * 60 + now.getMinutes();
   if (currentMins < warningMins) { hideBanner(); return; }
-  const total    = updateTotals();
+  // FUNC-06: Always evaluate today's hours (live DOM when viewing today, saved sheets[today] otherwise)
+  const total    = currentDate === today ? updateTotals() : getDayHours(today);
   const minHours = settings.minHoursWarning ?? 7.5;
   if (total < minHours) {
     showBanner(total, minHours);
@@ -2098,7 +2261,7 @@ function showBanner(current, required) {
   const banner  = document.getElementById('hoursWarningBanner');
   const reqText = banner.querySelector('.banner-text');
   if (reqText) {
-    reqText.innerHTML = `Daily tracking status: <strong id="bannerCurrentHours">${current.toFixed(1)}</strong>h logged towards <strong id="bannerTargetHours">${required}</strong>h target`;
+    reqText.innerHTML = `Daily tracking status: <strong id="bannerCurrentHours">${formatHours(current)}</strong>h logged towards <strong id="bannerTargetHours">${formatHours(required)}</strong>h target`;
   }
   banner.classList.remove('hidden');
   
@@ -2114,8 +2277,8 @@ function hideBanner() {
   if (isWarningBannerActive) {
     isWarningBannerActive = false;
     invoke('set_warning_active', { active: false }).catch(() => {});
+    invoke('set_always_on_top', { value: false }).catch(() => {});
   }
-  invoke('set_always_on_top', { value: false }).catch(() => {});
 }
 
 // ---- Keyboard shortcuts & Modal ----
@@ -2136,9 +2299,7 @@ function shiftSelectedDate(days) {
     document.activeElement.blur();
   }
   saveCurrentSheet();
-  const d = new Date(currentDate + 'T00:00:00');
-  d.setDate(d.getDate() + days);
-  currentDate = formatDate(d);
+  currentDate = shiftDateStr(currentDate, days);
   store.currentDate = currentDate;
   document.getElementById('selectedDate').value = currentDate;
   loadSheetForDate(currentDate);
@@ -2194,6 +2355,38 @@ function setupKeyboardShortcuts() {
         saveDescModal();
         descModal.classList.add('hidden');
         activeDescTimerId = null;
+        return;
+      }
+      // FUNC-04: Escape closes Pomodoro config drawer or exits Pomodoro Focus Mode
+      if (isCleanSlateMode) {
+        e.preventDefault();
+        e.stopPropagation();
+        const cfgPanel = document.getElementById('pomoConfigPanel');
+        if (cfgPanel && !cfgPanel.classList.contains('hidden')) {
+          togglePomodoroConfigPanel();
+        } else {
+          toggleCleanSlateMode(false);
+        }
+        return;
+      }
+    }
+
+    // FUNC-04: Pomodoro Focus Mode keyboard shortcuts (Space, R, S) when not typing
+    if (isCleanSlateMode && !isInput && !isCtrl && !e.altKey && document.getElementById('view-timesheet')?.classList.contains('active')) {
+      const k = e.key.toLowerCase();
+      if (k === 'r') {
+        e.preventDefault();
+        onPomodoroReset();
+        return;
+      }
+      if (k === 's') {
+        e.preventDefault();
+        onPomodoroSkip();
+        return;
+      }
+      if (e.code === 'Space' || e.key === ' ') {
+        e.preventDefault();
+        cleanSlateToggleTimer();
         return;
       }
     }

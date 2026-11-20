@@ -1,6 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { sanitizeCsvCell, escHtml, parseTicketNum, validateHudPayload, evaluateMidnightRollover } from '../src/utils.js';
+import {
+  sanitizeCsvCell,
+  escHtml,
+  parseTicketNum,
+  validateHudPayload,
+  evaluateMidnightRollover,
+  formatHours,
+  computeRotatedThemeId,
+  shiftDateStr,
+  diffDaysInclusive,
+} from '../src/utils.js';
 
 test('sanitizeCsvCell preserves numeric 0', () => {
   assert.equal(sanitizeCsvCell(0), '"0"');
@@ -44,8 +54,11 @@ test('parseTicketNum validates Dual 12/12 prefix and integer ID constraints', ()
   assert.deepEqual(parseTicketNum('123456789012'), { prefix: '', id: '123456789012', isValid: true });
   assert.deepEqual(parseTicketNum('SUPPORT'), { prefix: 'SUPPORT', id: '', isValid: true });
 
-// Invalid cases (> 12 chars prefix or > 12 digits ID)
-  assert.equal(parseTicketNum('INFRASTRUCTURE-12345').isValid, false); // Prefix "INFRASTRUCTURE-" is 15 chars
+  // Invalid cases (> 12 chars prefix or > 12 digits ID or disallowed symbols)
+  assert.equal(parseTicketNum('ABCDEFGHIJKL-123').isValid, true); // 12-char prefix + '-' delimiter + 3 digits
+  assert.equal(parseTicketNum('CW-2026-1042').isValid, true);
+  assert.equal(parseTicketNum('!!! $$$ 123').isValid, false); // disallowed punctuation/spaces
+  assert.equal(parseTicketNum('INFRASTRUCTURE-12345').isValid, false); // Prefix "INFRASTRUCTURE" is 14 chars
   assert.equal(parseTicketNum('NINJA-1234567890123').isValid, false); // ID "1234567890123" is 13 digits
   assert.equal(parseTicketNum('1234567890123').isValid, false); // ID is 13 digits
 });
@@ -99,4 +112,25 @@ test('evaluateMidnightRollover moves currentDate only if user was viewing old to
     shouldMoveCurrentDate: false,
     nextKnownToday: '2026-10-28',
   });
+});
+
+test('FUNC-02: computeRotatedThemeId handles negative clock skew without throwing', () => {
+  const themes = [{ id: 'midnight' }, { id: 'obsidian' }, { id: 'aurora' }];
+  const futureInstalledAt = Date.now() + 14 * 24 * 3600 * 1000; // 2 weeks in future (W = -2)
+  const id = computeRotatedThemeId(themes, { theme: 'midnight', autoRotateTheme: true, installedAt: futureInstalledAt, themeBaseOffset: 0 }, Date.now());
+  assert.equal(id, 'obsidian'); // (-2 mod 3 + 3) mod 3 === 1
+  const disabled = computeRotatedThemeId(themes, { theme: 'aurora', autoRotateTheme: false, installedAt: futureInstalledAt, themeBaseOffset: 0 });
+  assert.equal(disabled, 'aurora');
+});
+
+test('FUNC-05 & FUNC-07: formatHours preserves quarter-hours and DST-safe noon date math', () => {
+  assert.equal(formatHours(0), '0.0');
+  assert.equal(formatHours(0.5), '0.5');
+  assert.equal(formatHours(0.25), '0.25');
+  assert.equal(formatHours(7.75), '7.75');
+  assert.equal(formatHours(8), '8.0');
+  assert.equal(shiftDateStr('2026-03-08', 1), '2026-03-09');
+  assert.equal(shiftDateStr('2026-11-01', -1), '2026-10-31');
+  assert.equal(diffDaysInclusive('2026-01-01', '2026-12-31'), 365);
+  assert.equal(diffDaysInclusive('2024-01-01', '2024-12-31'), 366);
 });

@@ -55,7 +55,6 @@ export async function setupIPCListeners(store, onToast) {
 
   await listen('hud-entry-added', (event) => {
     store.emit('hud-entry-added', event.payload);
-    if (onToast) onToast('⚡ Quick log entry added');
   });
 
   await listen('shortcut-registration-failed', () => {

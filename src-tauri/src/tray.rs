@@ -52,6 +52,7 @@ pub fn restore_main_window(app: &AppHandle) {
         if let Err(e) = window.show() {
             error!("Failed to show main window: {e}");
         }
+        let _ = window.unminimize();
         if let Err(e) = window.set_focus() {
             error!("Failed to focus main window: {e}");
         }

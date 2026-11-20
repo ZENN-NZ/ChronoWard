@@ -2,10 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   calculateRoundedHours,
+  calculatePomodoroLogHours,
   POMODORO_PHASES,
   POMODORO_PRESETS,
   normalizePomodoroConfig,
   createPomodoroState,
+  serializePomodoroState,
+  hydratePomodoroState,
+  resetPomodoroDailyStats,
   getPomodoroRemainingSecs,
   getPomodoroUnloggedWorkSecs,
   formatPomodoroTime,
@@ -67,12 +71,12 @@ test('formatPomodoroTime and calculatePomodoroRingOffset format countdowns and S
   assert.equal(formatPomodoroTime(0), '00:00');
   assert.equal(formatPomodoroTime(3661), '01:01:01');
 
-  // Full remaining time (start of session) -> offset = full circumference (326.72)
-  assert.equal(calculatePomodoroRingOffset(1500, 1500, 326.72), 326.72);
+  // Draining ring (DOC-02): full remaining time -> offset 0 (full ring visible)
+  assert.equal(calculatePomodoroRingOffset(1500, 1500, 326.72), 0);
   // Halfway through session -> offset = half circumference (163.36)
   assert.equal(calculatePomodoroRingOffset(750, 1500, 326.72), 163.36);
-  // Completed session (0 remaining) -> offset = 0 (full ring)
-  assert.equal(calculatePomodoroRingOffset(0, 1500, 326.72), 0);
+  // Completed session (0 remaining) -> offset = full circumference (ring drained)
+  assert.equal(calculatePomodoroRingOffset(0, 1500, 326.72), 326.72);
 });
 
 test('startPausePomodoro and drift-free timestamp countdown math', () => {
@@ -169,4 +173,38 @@ test('resetPomodoroPhase, switchPomodoroPhase, and updatePomodoroConfig', () => 
   assert.equal(pomo.durationSecs, 25 * 60);
   assert.equal(pomo.remainingSecs, 25 * 60);
   assert.ok(POMODORO_PHASES.work && POMODORO_PHASES.shortBreak && POMODORO_PHASES.longBreak);
+});
+
+test('FUNC-03 & FUNC-04: Pomodoro persistence hydration, midnight stats reset, and sprint rounding', () => {
+  const t0 = 10_000_000;
+  const pomo = createPomodoroState(POMODORO_PRESETS.sprint, '2026-11-20');
+  pomo.completedSessions = 3;
+  pomo.totalFocusSecsToday = 2700;
+  startPausePomodoro(pomo, t0);
+
+  const saved = serializePomodoroState(pomo, '2026-11-20');
+  // Hydrate 2 minutes later on same day -> keeps daily stats & advances countdown drift-free
+  const sameDay = hydratePomodoroState(saved, POMODORO_PRESETS.sprint, '2026-11-20', t0 + 120_000);
+  assert.equal(sameDay.running, true);
+  assert.equal(sameDay.completedSessions, 3);
+  assert.equal(sameDay.totalFocusSecsToday, 2700);
+  assert.equal(getPomodoroRemainingSecs(sameDay, t0 + 120_000), 15 * 60 - 120);
+
+  // Hydrate on a new day -> resets daily stats
+  const nextDay = hydratePomodoroState(saved, POMODORO_PRESETS.sprint, '2026-11-21', t0 + 120_000);
+  assert.equal(nextDay.completedSessions, 0);
+  assert.equal(nextDay.totalFocusSecsToday, 0);
+  assert.equal(nextDay.statsDate, '2026-11-21');
+
+  // Explicit midnight reset helper
+  resetPomodoroDailyStats(sameDay, '2026-11-21');
+  assert.equal(sameDay.completedSessions, 0);
+  assert.equal(sameDay.totalFocusSecsToday, 0);
+
+  // ADHD Sprint (15m = 900s) logs 0.25h even under 0.5h hourIncrement (no 2x inflation)
+  assert.equal(calculatePomodoroLogHours(15 * 60, 0.5), 0.25);
+  // Classic 25m logs 0.5h under 0.5h increment
+  assert.equal(calculatePomodoroLogHours(25 * 60, 0.5), 0.5);
+  // Deep Work 50m logs 1.0h under 0.5h increment
+  assert.equal(calculatePomodoroLogHours(50 * 60, 0.5), 1.0);
 });

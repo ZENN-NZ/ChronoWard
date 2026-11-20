@@ -192,7 +192,8 @@
                   <select id="cleanSlateTaskSelect" class="setting-select" style="flex: 1; padding: 6px 10px; font-size: 12px;">
                     <option value="new">+ Focus on New Unentered Work</option>
                   </select>
-                  <select id="cleanSlateProjectSelect" class="setting-select" style="width: 130px; padding: 6px 10px; font-size: 12px;">
+                  <select id="cleanSlateProjectSelect" class="setting-select" style="width: 140px; padding: 6px 10px; font-size: 12px;" aria-label="Focus task category">
+                    <option value="">No Category</option>
                     <option value="General">General</option>
                     <option value="Development">Development</option>
                     <option value="Research">Research</option>
@@ -207,7 +208,7 @@
               <div class="spatial-ring-wrap" id="cleanSlateRingWrap" title="Click to Start/Pause Pomodoro Timer">
                 <svg class="spatial-ring" viewBox="0 0 120 120">
                   <circle class="ring-bg" cx="60" cy="60" r="52" />
-                  <circle class="ring-progress" id="spatialRingProgress" cx="60" cy="60" r="52" style="stroke-dashoffset: 326.72;" />
+                  <circle class="ring-progress" id="spatialRingProgress" cx="60" cy="60" r="52" style="stroke-dashoffset: 0;" />
                 </svg>
                 <div class="ring-center-content">
                   <div class="ring-timer-text" id="cleanSlateTimerText">25:00</div>
@@ -519,6 +520,14 @@
           <div class="shortcut-row"><span class="shortcut-desc">Previous day</span><div class="shortcut-keys"><kbd>Alt</kbd> + <kbd>←</kbd></div></div>
           <div class="shortcut-row"><span class="shortcut-desc">Next day</span><div class="shortcut-keys"><kbd>Alt</kbd> + <kbd>→</kbd></div></div>
           <div class="shortcut-row"><span class="shortcut-desc">Jump to Today</span><div class="shortcut-keys"><kbd>Alt</kbd> + <kbd>T</kbd></div></div>
+        </div>
+
+        <div class="shortcuts-group">
+          <div class="shortcuts-group-title">Pomodoro Focus Mode</div>
+          <div class="shortcut-row"><span class="shortcut-desc">Start / Pause timer</span><div class="shortcut-keys"><kbd>Space</kbd></div></div>
+          <div class="shortcut-row"><span class="shortcut-desc">Reset current phase</span><div class="shortcut-keys"><kbd>R</kbd></div></div>
+          <div class="shortcut-row"><span class="shortcut-desc">Skip to next phase</span><div class="shortcut-keys"><kbd>S</kbd></div></div>
+          <div class="shortcut-row"><span class="shortcut-desc">Exit Pomodoro Focus Mode</span><div class="shortcut-keys"><kbd>Esc</kbd></div></div>
         </div>
 
         <div class="shortcuts-group">
