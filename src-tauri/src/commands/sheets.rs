@@ -27,14 +27,39 @@ use tracing::{error, info, warn};
 
 use crate::{commands::settings::atomic_write, guard_write, state::AppState};
 
-async fn try_recover_from_bak(bak_path: &std::path::Path, state: &AppState) -> Option<Value> {
+async fn try_recover_from_bak(
+    bak_path: &std::path::Path,
+    state: &AppState,
+) -> Option<(Value, String, bool)> {
     if !bak_path.exists() {
         return None;
     }
     let raw = tokio::fs::read_to_string(bak_path).await.ok()?;
     let res = state.decrypt(raw.trim()).ok()?;
+    let needs_reencrypt = res.needs_reencrypt();
     let plaintext = res.into_plaintext();
-    serde_json::from_str::<Value>(&plaintext).ok()
+    let val = serde_json::from_str::<Value>(&plaintext).ok()?;
+    Some((val, plaintext, needs_reencrypt))
+}
+
+/// Restores `path` from a validated `.json.bak`, re-encrypting legacy plaintext backups (`SEC-05`).
+/// Caller must hold `state.write_lock`.
+async fn restore_sheets_from_bak(
+    path: &std::path::Path,
+    bak_path: &std::path::Path,
+    plaintext: &str,
+    needs_reencrypt: bool,
+    state: &AppState,
+) -> bool {
+    if needs_reencrypt && state.keychain_available() && !state.is_read_only() {
+        if let Ok(encrypted) = state.encrypt(plaintext) {
+            if atomic_write(path, &encrypted).await.is_ok() {
+                info!("Recovered and encrypted legacy plaintext sheets.json.bak");
+                return true;
+            }
+        }
+    }
+    tokio::fs::copy(bak_path, path).await.is_ok()
 }
 
 /// Loads all timesheet data from disk.
@@ -67,14 +92,24 @@ pub async fn load_sheets_impl(state: &AppState) -> Result<Value, String> {
     let bak_path = path.with_extension("json.bak");
 
     if !path.exists() {
-        if let Some(bak_data) = try_recover_from_bak(&bak_path, state).await {
-            let _ = tokio::fs::copy(&bak_path, &path).await;
+        if let Some((bak_data, bak_plaintext, bak_needs_reencrypt)) =
+            try_recover_from_bak(&bak_path, state).await
+        {
+            let _guard = state.write_lock.lock().await;
+            let _ = restore_sheets_from_bak(
+                &path,
+                &bak_path,
+                &bak_plaintext,
+                bak_needs_reencrypt,
+                state,
+            )
+            .await;
             warn!("sheets.json missing — restored from sheets.json.bak");
             return Ok(serde_json::json!({
                 "ok": true,
                 "data": bak_data,
-                "warning": "CORRUPT_DATA_QUARANTINED",
-                "quarantinedTo": bak_path.to_string_lossy(),
+                "warning": "RECOVERED_FROM_BACKUP",
+                "recoveredFrom": bak_path.to_string_lossy(),
             }));
         }
         info!("sheets.json not found — returning empty object");
@@ -93,10 +128,20 @@ pub async fn load_sheets_impl(state: &AppState) -> Result<Value, String> {
         }
         Err(e) => {
             error!("Failed to decrypt sheets.json: {e}");
-            if let Some(bak_data) = try_recover_from_bak(&bak_path, state).await {
+            if let Some((bak_data, bak_plaintext, bak_needs_reencrypt)) =
+                try_recover_from_bak(&bak_path, state).await
+            {
+                let _guard = state.write_lock.lock().await;
                 let quarantine = state.quarantine_path("sheets.json");
                 if tokio::fs::rename(&path, &quarantine).await.is_ok()
-                    && tokio::fs::copy(&bak_path, &path).await.is_ok()
+                    && restore_sheets_from_bak(
+                        &path,
+                        &bak_path,
+                        &bak_plaintext,
+                        bak_needs_reencrypt,
+                        state,
+                    )
+                    .await
                 {
                     warn!(
                         "Quarantined undecryptable sheets.json to {:?} and restored from backup",
@@ -139,6 +184,7 @@ pub async fn load_sheets_impl(state: &AppState) -> Result<Value, String> {
         }
         Err(e) => {
             warn!("sheets.json is corrupt — quarantining: {e}");
+            let _guard = state.write_lock.lock().await;
             let quarantine = state.quarantine_path("sheets.json");
             if let Err(qe) = tokio::fs::rename(&path, &quarantine).await {
                 error!("Failed to quarantine corrupt sheets.json: {qe}");
@@ -153,8 +199,17 @@ pub async fn load_sheets_impl(state: &AppState) -> Result<Value, String> {
             }
             info!("Quarantined corrupt sheets.json to {:?}", quarantine);
 
-            let recovered_data = if let Some(bak_data) = try_recover_from_bak(&bak_path, state).await {
-                let _ = tokio::fs::copy(&bak_path, &path).await;
+            let recovered_data = if let Some((bak_data, bak_plaintext, bak_needs_reencrypt)) =
+                try_recover_from_bak(&bak_path, state).await
+            {
+                let _ = restore_sheets_from_bak(
+                    &path,
+                    &bak_path,
+                    &bak_plaintext,
+                    bak_needs_reencrypt,
+                    state,
+                )
+                .await;
                 info!("Restored sheets.json from sheets.json.bak after quarantine");
                 bak_data
             } else {
@@ -354,6 +409,54 @@ mod tests {
         let res2 = load_sheets_impl(&state_run2).await.unwrap();
         assert_eq!(res2.get("ok").and_then(|o| o.as_bool()), Some(true));
         assert_eq!(res2["data"]["2026-01-01"][0]["task"].as_str(), Some("Legacy"));
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_sec05_plaintext_bak_reencrypted_on_recovery() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "chronoward-test-sec05-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let key1 = SecretVec::new(vec![9u8; 32]);
+        let key2 = SecretVec::new(vec![9u8; 32]);
+
+        // Run 1: sheets.json missing, legacy plaintext sheets.json.bak exists on first run
+        let state_run1 = make_state(temp_dir.clone(), Some(key1), true);
+        let bak_path = state_run1.sheets_path().with_extension("json.bak");
+        tokio::fs::write(
+            &bak_path,
+            r#"{"2026-02-01": [{"task": "Recovered Legacy", "hours": 3.0}]}"#,
+        )
+        .await
+        .unwrap();
+
+        let res1 = load_sheets_impl(&state_run1).await.unwrap();
+        assert_eq!(res1.get("ok").and_then(|o| o.as_bool()), Some(true));
+        assert_eq!(
+            res1.get("warning").and_then(|w| w.as_str()),
+            Some("RECOVERED_FROM_BACKUP")
+        );
+
+        // Restored primary sheets.json MUST be encrypted on disk
+        let raw_on_disk = tokio::fs::read_to_string(state_run1.sheets_path())
+            .await
+            .unwrap();
+        assert!(raw_on_disk.starts_with("enc1:"));
+
+        // Run 2: existing key (is_new_key = false) must load without downgrade error
+        let state_run2 = make_state(temp_dir.clone(), Some(key2), false);
+        let res2 = load_sheets_impl(&state_run2).await.unwrap();
+        assert_eq!(res2.get("ok").and_then(|o| o.as_bool()), Some(true));
+        assert_eq!(
+            res2["data"]["2026-02-01"][0]["task"].as_str(),
+            Some("Recovered Legacy")
+        );
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

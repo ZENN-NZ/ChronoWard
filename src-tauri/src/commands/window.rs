@@ -4,7 +4,14 @@ use tracing::{debug, warn};
 use crate::state::AppState;
 
 #[tauri::command]
-pub fn set_warning_active(active: bool, app: tauri::AppHandle) -> Result<(), String> {
+pub fn set_warning_active(
+    window: WebviewWindow,
+    active: bool,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Unauthorized window for set_warning_active".to_string());
+    }
     let state = app.state::<AppState>();
     let mut flag = state.warning_active.lock().unwrap_or_else(|e| e.into_inner());
     *flag = active;
@@ -14,43 +21,59 @@ pub fn set_warning_active(active: bool, app: tauri::AppHandle) -> Result<(), Str
 }
 
 #[tauri::command]
-pub fn is_warning_active(app: tauri::AppHandle) -> Result<bool, String> {
+pub fn is_warning_active(
+    window: WebviewWindow,
+    app: tauri::AppHandle,
+) -> Result<bool, String> {
+    if !matches!(window.label(), "main" | "overlay") {
+        return Err("Unauthorized window for is_warning_active".to_string());
+    }
     let state = app.state::<AppState>();
     let flag = state.warning_active.lock().unwrap_or_else(|e| e.into_inner());
     Ok(*flag)
 }
 
 #[tauri::command]
-pub fn set_always_on_top(value: bool, app: tauri::AppHandle) -> Result<(), String> {
-    let window = get_main_window(&app)?;
-    window
-        .set_always_on_top(value)
+pub fn set_always_on_top(
+    window: WebviewWindow,
+    value: bool,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Unauthorized window for set_always_on_top".to_string());
+    }
+    let main = get_main_window(&app)?;
+    main.set_always_on_top(value)
         .map_err(|e| format!("Failed to set always-on-top: {e}"))?;
     debug!("set_always_on_top: {value}");
     Ok(())
 }
 
 #[tauri::command]
-pub fn show_window(app: tauri::AppHandle) -> Result<(), String> {
+pub fn show_window(window: WebviewWindow, app: tauri::AppHandle) -> Result<(), String> {
+    if !matches!(window.label(), "main" | "overlay") {
+        return Err("Unauthorized window for show_window".to_string());
+    }
     if let Some(overlay) = app.get_webview_window("overlay") {
         let _ = overlay.hide();
     }
-    let window = get_main_window(&app)?;
-    window
-        .show()
+    let main = get_main_window(&app)?;
+    main.show()
         .map_err(|e| format!("Failed to show window: {e}"))?;
-    window
-        .set_focus()
+    let _ = main.unminimize();
+    main.set_focus()
         .map_err(|e| format!("Failed to focus window: {e}"))?;
     debug!("show_window called");
     Ok(())
 }
 
 #[tauri::command]
-pub fn minimize_to_tray(app: tauri::AppHandle) -> Result<(), String> {
-    let window = get_main_window(&app)?;
-    window
-        .hide()
+pub fn minimize_to_tray(window: WebviewWindow, app: tauri::AppHandle) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Unauthorized window for minimize_to_tray".to_string());
+    }
+    let main = get_main_window(&app)?;
+    main.hide()
         .map_err(|e| format!("Failed to hide window: {e}"))?;
     show_overlay(&app);
     debug!("minimize_to_tray called");
@@ -107,15 +130,23 @@ pub fn show_overlay(app: &tauri::AppHandle) {
 }
 
 #[tauri::command]
-pub fn toggle_hud_cmd(app: tauri::AppHandle) {
+pub fn toggle_hud_cmd(window: WebviewWindow, app: tauri::AppHandle) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Unauthorized window for toggle_hud_cmd".to_string());
+    }
     toggle_hud(&app);
+    Ok(())
 }
 
 #[tauri::command]
-pub fn hide_hud_cmd(app: tauri::AppHandle) {
+pub fn hide_hud_cmd(window: WebviewWindow, app: tauri::AppHandle) -> Result<(), String> {
+    if !matches!(window.label(), "main" | "hud") {
+        return Err("Unauthorized window for hide_hud_cmd".to_string());
+    }
     if let Some(hud) = app.get_webview_window("hud") {
         let _ = hud.hide();
     }
+    Ok(())
 }
 
 pub fn toggle_hud(app: &tauri::AppHandle) {

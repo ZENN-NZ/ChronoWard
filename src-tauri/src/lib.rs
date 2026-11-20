@@ -72,6 +72,7 @@ pub fn run() {
         .manage(app_state)
         .invoke_handler(tauri::generate_handler![
             commands::settings::load_settings,
+            commands::settings::load_hud_config,
             commands::settings::save_settings,
             commands::sheets::load_sheets,
             commands::sheets::save_sheets,

@@ -69,12 +69,16 @@ listen('theme-updated', (evt) => {
   }
 });
 
-// Load settings on initial startup
+// Load minimal HUD config on initial startup (SEC-03)
 (async function initHudTheme() {
   try {
-    const settings = await invoke('load_settings');
-    if (settings) {
-      applyThemeFromSettings(settings);
+    const config = await invoke('load_hud_config');
+    if (config) {
+      applyThemeFromSettings(config);
+      if (config.hourIncrement) {
+        hoursInput.step = config.hourIncrement;
+      }
+      setHudReadOnly(Boolean(config.readOnly));
     }
   } catch {
     // Non-fatal if invoked outside Tauri
@@ -236,15 +240,16 @@ listen('hud-opened', async () => {
   setTimeout(() => taskInput.focus(), 50);
 
   try {
-    const settings = await invoke('load_settings');
-    if (settings) {
-      if (settings.hourIncrement) {
-        hoursInput.step = settings.hourIncrement;
+    const config = await invoke('load_hud_config');
+    if (config) {
+      if (config.hourIncrement) {
+        hoursInput.step = config.hourIncrement;
       }
-      applyThemeFromSettings(settings);
+      applyThemeFromSettings(config);
+      setHudReadOnly(Boolean(config.readOnly));
     }
   } catch (err) {
-    console.error('Failed to load settings in HUD:', err);
+    console.error('Failed to load HUD config:', err);
   }
   hoursInput.value = 0;
 });

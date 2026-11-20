@@ -51,7 +51,7 @@ pub fn probe_keychain(encrypted_data_exists: bool) -> (KeychainStatus, Option<Se
     match ensure_key_exists(encrypted_data_exists) {
         Ok((key, is_new_key)) => {
             info!("Keychain probe: available (is_new_key={is_new_key})");
-            (KeychainStatus::Available { is_new_key }, Some(SecretVec::new(key)))
+            (KeychainStatus::Available { is_new_key }, Some(key))
         }
         Err(e) => {
             error!("Keychain probe failed: {e}");
@@ -63,7 +63,7 @@ pub fn probe_keychain(encrypted_data_exists: bool) -> (KeychainStatus, Option<Se
 /// Retrieves the encryption key from the OS keychain.
 /// Creates a new random key if one doesn't exist yet (first run).
 /// Returns tuple of (key bytes, is_new_key boolean).
-fn ensure_key_exists(encrypted_data_exists: bool) -> Result<(Vec<u8>, bool)> {
+fn ensure_key_exists(encrypted_data_exists: bool) -> Result<(SecretVec<u8>, bool)> {
     let entry = Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT)
         .context("Failed to create keychain entry handle")?;
 
@@ -81,16 +81,16 @@ fn ensure_key_exists(encrypted_data_exists: bool) -> Result<(Vec<u8>, bool)> {
                 ));
             }
             debug!("Keychain key retrieved successfully");
-            Ok((key, false))
+            Ok((SecretVec::new(key), false))
         }
         Err(keyring::Error::NoEntry) => {
             if encrypted_data_exists {
                 return Err(anyhow!("key missing for existing encrypted data"));
             }
-            // First run — generate and store a new key
+            // First run — generate and store a new key using OS-native CSPRNG
             info!("No keychain entry found — generating new encryption key");
             let key = generate_random_key()?;
-            let hex_key = secrecy::SecretString::from(hex::encode(&key));
+            let hex_key = secrecy::SecretString::from(hex::encode(key.expose_secret()));
             entry
                 .set_password(hex_key.expose_secret())
                 .context("Failed to store new encryption key in keychain")?;
@@ -101,12 +101,12 @@ fn ensure_key_exists(encrypted_data_exists: bool) -> Result<(Vec<u8>, bool)> {
     }
 }
 
-/// Generates a cryptographically secure random 256-bit key.
-fn generate_random_key() -> Result<Vec<u8>> {
-    use rand::RngCore;
+/// Generates a cryptographically secure random 256-bit key via OS-native CSPRNG (`OsRng`).
+fn generate_random_key() -> Result<SecretVec<u8>> {
+    use rand::{rngs::OsRng, RngCore};
     let mut key = vec![0u8; KEY_SIZE];
-    rand::thread_rng().fill_bytes(&mut key);
-    Ok(key)
+    OsRng.fill_bytes(&mut key);
+    Ok(SecretVec::new(key))
 }
 
 // ── Public encrypt / decrypt API ──────────────────────────────────────────────
@@ -122,14 +122,14 @@ pub fn encrypt(plaintext: &str, key: &SecretVec<u8>) -> Result<String> {
         aead::{Aead, KeyInit},
         Aes256Gcm, Nonce,
     };
-    use rand::RngCore;
+    use rand::{rngs::OsRng, RngCore};
 
     let cipher = Aes256Gcm::new_from_slice(key.expose_secret())
         .map_err(|_| anyhow::anyhow!("Failed to initialise AES-256-GCM cipher"))?;
 
-    // Fresh random nonce per encryption — never reuse nonces with GCM
+    // Fresh random nonce per encryption via OS CSPRNG — never reuse nonces with GCM
     let mut nonce_bytes = [0u8; 12];
-    rand::thread_rng().fill_bytes(&mut nonce_bytes);
+    OsRng.fill_bytes(&mut nonce_bytes);
     let nonce = Nonce::from_slice(&nonce_bytes);
 
     let ciphertext = cipher
@@ -309,7 +309,7 @@ mod tests {
     #[test]
     fn test_generate_random_key_length() {
         let key = generate_random_key().unwrap();
-        assert_eq!(key.len(), KEY_SIZE);
+        assert_eq!(key.expose_secret().len(), KEY_SIZE);
     }
 
     #[test]

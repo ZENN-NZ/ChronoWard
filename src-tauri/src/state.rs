@@ -175,6 +175,124 @@ impl Default for Settings {
     }
 }
 
+fn is_valid_hhmm(s: &str) -> bool {
+    let trimmed = s.trim();
+    let mut parts = trimmed.splitn(2, ':');
+    let Some(h_str) = parts.next() else {
+        return false;
+    };
+    let Some(m_str) = parts.next() else {
+        return false;
+    };
+    matches!(
+        (h_str.parse::<u32>(), m_str.parse::<u32>()),
+        (Ok(h), Ok(m)) if h <= 23 && m <= 59
+    )
+}
+
+fn is_valid_hex_color(s: &str) -> bool {
+    let hex = s.trim().strip_prefix('#').unwrap_or("");
+    (hex.len() == 3 || hex.len() == 6) && hex.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+impl Settings {
+    /// Clamps and validates all settings fields against `.icm/_config/data_schema.json`.
+    pub fn sanitize(&mut self) {
+        let valid_theme = !self.theme.is_empty()
+            && self.theme.len() <= 32
+            && self
+                .theme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        if !valid_theme {
+            self.theme = default_theme();
+        }
+
+        if !self.hour_increment.is_finite() || self.hour_increment < 0.01 || self.hour_increment > 24.0 {
+            self.hour_increment = default_hour_increment();
+        }
+
+        if !self.min_hours_warning.is_finite() {
+            self.min_hours_warning = default_min_hours_warning();
+        } else {
+            self.min_hours_warning = self.min_hours_warning.clamp(0.0, 24.0);
+        }
+
+        if !is_valid_hhmm(&self.warning_time) {
+            self.warning_time = default_warning_time();
+        } else {
+            self.warning_time = self.warning_time.trim().to_string();
+        }
+
+        self.focus_times = self
+            .focus_times
+            .iter()
+            .filter(|t| is_valid_hhmm(t))
+            .take(10)
+            .map(|t| t.trim().to_string())
+            .collect();
+
+        const VALID_POSITIONS: [&str; 6] = [
+            "top-right",
+            "top-left",
+            "bottom-right",
+            "bottom-left",
+            "center-left",
+            "center-right",
+        ];
+        if !VALID_POSITIONS.contains(&self.overlay_position.as_str()) {
+            self.overlay_position = default_overlay_position();
+        }
+
+        const VALID_SCHEMES: [&str; 3] = ["auto", "dark", "light"];
+        if !VALID_SCHEMES.contains(&self.scheme_mode.as_str()) {
+            self.scheme_mode = default_scheme_mode();
+        }
+
+        if !is_valid_hex_color(&self.custom_seed_color) {
+            self.custom_seed_color = default_custom_seed_color();
+        } else {
+            self.custom_seed_color = self.custom_seed_color.trim().to_string();
+        }
+
+        self.pomo_work_minutes = self.pomo_work_minutes.clamp(1, 180);
+        self.pomo_short_break_minutes = self.pomo_short_break_minutes.clamp(1, 60);
+        self.pomo_long_break_minutes = self.pomo_long_break_minutes.clamp(1, 90);
+        self.pomo_sessions_before_long_break = self.pomo_sessions_before_long_break.clamp(1, 12);
+    }
+}
+
+/// Minimal read-only configuration subset exposed to the Quick Capture HUD window.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HudConfig {
+    pub theme: String,
+    pub theme_base_offset: usize,
+    pub auto_rotate_theme: bool,
+    pub installed_at: Option<u64>,
+    pub scheme_mode: String,
+    pub custom_seed_enabled: bool,
+    pub custom_seed_color: String,
+    pub hour_increment: f64,
+    pub read_only: bool,
+}
+
+impl HudConfig {
+    pub fn from_settings(s: &Settings, read_only: bool) -> Self {
+        Self {
+            theme: s.theme.clone(),
+            theme_base_offset: s.theme_base_offset,
+            auto_rotate_theme: s.auto_rotate_theme,
+            installed_at: s.installed_at,
+            scheme_mode: s.scheme_mode.clone(),
+            custom_seed_enabled: s.custom_seed_enabled,
+            custom_seed_color: s.custom_seed_color.clone(),
+            hour_increment: s.hour_increment,
+            read_only,
+        }
+    }
+}
+
 // ── Emergency mode ────────────────────────────────────────────────────────────
 
 /// Describes why the app is in emergency mode and what the user/IT should do.
@@ -475,5 +593,37 @@ mod tests {
         let json = serde_json::to_string(&info).unwrap();
         assert!(json.contains("\"encryptedDataExists\":true"));
         assert!(!json.contains("encrypted_data_exists"));
+    }
+
+    #[test]
+    fn test_sec06_settings_sanitize_clamps_and_validates() {
+        let mut s = Settings {
+            theme: "../evil".to_string(),
+            hour_increment: -5.0,
+            min_hours_warning: 99.0,
+            warning_time: "99:99".to_string(),
+            focus_times: vec!["11:00".to_string(), "bad".to_string()],
+            overlay_position: "floating-moon".to_string(),
+            scheme_mode: "ultraviolet".to_string(),
+            custom_seed_color: "not-a-color".to_string(),
+            pomo_work_minutes: 0,
+            pomo_short_break_minutes: 999,
+            pomo_long_break_minutes: 0,
+            pomo_sessions_before_long_break: 50,
+            ..Settings::default()
+        };
+        s.sanitize();
+        assert_eq!(s.theme, "midnight");
+        assert_eq!(s.hour_increment, 0.5);
+        assert_eq!(s.min_hours_warning, 24.0);
+        assert_eq!(s.warning_time, "16:30");
+        assert_eq!(s.focus_times, vec!["11:00".to_string()]);
+        assert_eq!(s.overlay_position, "top-right");
+        assert_eq!(s.scheme_mode, "auto");
+        assert_eq!(s.custom_seed_color, "#6750a4");
+        assert_eq!(s.pomo_work_minutes, 1);
+        assert_eq!(s.pomo_short_break_minutes, 60);
+        assert_eq!(s.pomo_long_break_minutes, 1);
+        assert_eq!(s.pomo_sessions_before_long_break, 12);
     }
 }

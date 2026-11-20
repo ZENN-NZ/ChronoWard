@@ -62,9 +62,11 @@ async function init() {
     sheets = sheetsResult.data || {};
     store.sheets = sheets;
 
-    // Warn if corrupt data was quarantined
+    // Warn if corrupt data was quarantined or restored from backup
     if (sheetsResult.warning === 'CORRUPT_DATA_QUARANTINED') {
       showCorruptDataWarning(sheetsResult.quarantinedTo);
+    } else if (sheetsResult.warning === 'RECOVERED_FROM_BACKUP') {
+      showToast('ℹ Timesheet data restored from backup', 6000);
     }
   }
 

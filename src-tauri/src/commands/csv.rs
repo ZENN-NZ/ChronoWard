@@ -20,6 +20,25 @@ pub struct ExportResult {
     pub path: Option<String>,
 }
 
+/// Validates `date` as strict `YYYY-MM-DD` for safe default CSV filenames.
+fn sanitize_export_date(date: &str) -> String {
+    let bytes = date.as_bytes();
+    if bytes.len() == 10
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes[0..4].iter().all(|b| b.is_ascii_digit())
+        && bytes[5..7].iter().all(|b| b.is_ascii_digit())
+        && bytes[8..10].iter().all(|b| b.is_ascii_digit())
+    {
+        let month: u32 = date[5..7].parse().unwrap_or(0);
+        let day: u32 = date[8..10].parse().unwrap_or(0);
+        if (1..=12).contains(&month) && (1..=31).contains(&day) {
+            return date.to_string();
+        }
+    }
+    "export".to_string()
+}
+
 /// Presents a save dialog and writes CSV content to the chosen path.
 /// The content is passed in from the renderer (already formatted).
 #[tauri::command]
@@ -32,7 +51,8 @@ pub async fn export_csv(
         return Err("Unauthorized window for export_csv".to_string());
     }
 
-    let default_name = format!("timesheet_{}.csv", payload.date);
+    let safe_date = sanitize_export_date(&payload.date);
+    let default_name = format!("timesheet_{}.csv", safe_date);
 
     // Run blocking OS file dialog on a blocking thread pool worker
     let file_path = tokio::task::spawn_blocking(move || {
@@ -64,5 +84,20 @@ pub async fn export_csv(
             success: false,
             path: None,
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_sec06_sanitize_export_date() {
+        assert_eq!(sanitize_export_date("2026-11-20"), "2026-11-20");
+        assert_eq!(sanitize_export_date("../../etc/passwd"), "export");
+        assert_eq!(sanitize_export_date("2026-13-01"), "export");
+        assert_eq!(sanitize_export_date("2026-11-00"), "export");
+        assert_eq!(sanitize_export_date("2026\\11\\20"), "export");
+        assert_eq!(sanitize_export_date(""), "export");
     }
 }

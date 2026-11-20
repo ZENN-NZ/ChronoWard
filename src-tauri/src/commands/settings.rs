@@ -9,15 +9,33 @@ use tracing::{debug, info, warn};
 
 use crate::{
     guard_write,
-    state::{AppState, Settings},
+    state::{AppState, HudConfig, Settings},
 };
 
 /// Loads settings from disk, decrypting if necessary.
-/// Falls back to `.json.bak` or defaults if the file is missing or corrupt.
-/// Populates the in-memory cache on success.
+/// Restricted to the main window (`SEC-03`).
 #[tauri::command]
-pub async fn load_settings(state: State<'_, AppState>) -> Result<Settings, String> {
+pub async fn load_settings(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<Settings, String> {
+    if window.label() != "main" {
+        return Err("Unauthorized window for load_settings".to_string());
+    }
     load_settings_impl(&state).await
+}
+
+/// Returns the minimal read-only configuration subset required by the Quick Capture HUD (`SEC-03`).
+#[tauri::command]
+pub async fn load_hud_config(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<HudConfig, String> {
+    if !matches!(window.label(), "main" | "hud") {
+        return Err("Unauthorized window for load_hud_config".to_string());
+    }
+    let settings = load_settings_impl(&state).await?;
+    Ok(HudConfig::from_settings(&settings, state.is_read_only()))
 }
 
 pub async fn load_settings_impl(state: &AppState) -> Result<Settings, String> {
@@ -25,7 +43,7 @@ pub async fn load_settings_impl(state: &AppState) -> Result<Settings, String> {
     let bak_path = path.with_extension("json.bak");
     debug!("load_settings: {:?}", path);
 
-    // If already cached, return from cache
+    // Fast path: if already cached, return immediately
     {
         let cache = state.settings.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ref s) = *cache {
@@ -34,10 +52,22 @@ pub async fn load_settings_impl(state: &AppState) -> Result<Settings, String> {
         }
     }
 
+    // SEC-04: Serialize cold load, legacy migration, quarantine, and backup recovery under write_lock
+    let _write_guard = state.write_lock.lock().await;
+
+    // Re-check cache after acquiring write_lock (another startup caller may have populated it)
+    {
+        let cache = state.settings.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ref s) = *cache {
+            debug!("load_settings: returning cached settings after lock");
+            return Ok(s.clone());
+        }
+    }
+
     // SEC-01: Never quarantine, rename, copy, or overwrite settings.json in read-only mode.
     if state.is_read_only() {
         warn!("Read-only mode active — loading settings without disk mutation");
-        let settings = if path.exists() {
+        let mut settings = if path.exists() {
             match tokio::fs::read_to_string(&path).await {
                 Ok(raw) if !raw.trim_start().starts_with("enc1:") => {
                     serde_json::from_str::<Settings>(raw.trim()).unwrap_or_default()
@@ -47,6 +77,7 @@ pub async fn load_settings_impl(state: &AppState) -> Result<Settings, String> {
         } else {
             Settings::default()
         };
+        settings.sanitize();
         *state.settings.lock().unwrap_or_else(|e| e.into_inner()) = Some(settings.clone());
         return Ok(settings);
     }
@@ -68,11 +99,27 @@ pub async fn load_settings_impl(state: &AppState) -> Result<Settings, String> {
         Ok((parsed, plaintext, needs_reencrypt))
     }
 
-    let settings = if path.exists() {
+    async fn restore_settings_from_bak(
+        path: &std::path::Path,
+        bak_path: &std::path::Path,
+        plaintext: &str,
+        needs_reencrypt: bool,
+        state: &AppState,
+    ) {
+        if needs_reencrypt && state.keychain_available() && !state.is_read_only() {
+            if let Ok(encrypted) = state.encrypt(plaintext) {
+                let _ = atomic_write(path, &encrypted).await;
+                info!("Recovered and encrypted legacy plaintext settings.json.bak");
+                return;
+            }
+        }
+        let _ = tokio::fs::copy(bak_path, path).await;
+    }
+
+    let mut settings = if path.exists() {
         match try_load_settings_file(&path, state).await {
             Ok((parsed, plaintext, needs_reencrypt)) => {
                 if needs_reencrypt && state.keychain_available() && !state.is_read_only() {
-                    let _guard = state.write_lock.lock().await;
                     if let Ok(encrypted) = state.encrypt(&plaintext) {
                         let _ = atomic_write(&path, &encrypted).await;
                         info!("Migrated legacy plaintext settings.json to encrypted format");
@@ -87,8 +134,15 @@ pub async fn load_settings_impl(state: &AppState) -> Result<Settings, String> {
 
                 if bak_path.exists() {
                     match try_load_settings_file(&bak_path, state).await {
-                        Ok((bak_settings, _, _)) => {
-                            let _ = tokio::fs::copy(&bak_path, &path).await;
+                        Ok((bak_settings, bak_plaintext, bak_needs_reencrypt)) => {
+                            restore_settings_from_bak(
+                                &path,
+                                &bak_path,
+                                &bak_plaintext,
+                                bak_needs_reencrypt,
+                                state,
+                            )
+                            .await;
                             info!("Recovered settings.json from settings.json.bak");
                             bak_settings
                         }
@@ -101,8 +155,15 @@ pub async fn load_settings_impl(state: &AppState) -> Result<Settings, String> {
         }
     } else if bak_path.exists() {
         match try_load_settings_file(&bak_path, state).await {
-            Ok((bak_settings, _, _)) => {
-                let _ = tokio::fs::copy(&bak_path, &path).await;
+            Ok((bak_settings, bak_plaintext, bak_needs_reencrypt)) => {
+                restore_settings_from_bak(
+                    &path,
+                    &bak_path,
+                    &bak_plaintext,
+                    bak_needs_reencrypt,
+                    state,
+                )
+                .await;
                 info!("Restored missing settings.json from settings.json.bak");
                 bak_settings
             }
@@ -112,6 +173,8 @@ pub async fn load_settings_impl(state: &AppState) -> Result<Settings, String> {
         info!("settings.json not found — using defaults");
         Settings::default()
     };
+
+    settings.sanitize();
 
     // Populate cache
     *state.settings.lock().unwrap_or_else(|e| e.into_inner()) = Some(settings.clone());
@@ -123,7 +186,7 @@ pub async fn load_settings_impl(state: &AppState) -> Result<Settings, String> {
 #[tauri::command]
 pub async fn save_settings(
     window: tauri::WebviewWindow,
-    settings: Settings,
+    mut settings: Settings,
     state: State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
@@ -131,6 +194,7 @@ pub async fn save_settings(
         return Err("Unauthorized window for save_settings".to_string());
     }
     guard_write!(state);
+    settings.sanitize();
     let _guard = state.write_lock.lock().await;
 
     let json = serde_json::to_string_pretty(&settings)
@@ -275,6 +339,44 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().contains(".corrupt."))
             .count();
         assert_eq!(corrupt_count, 0);
+
+        fs::remove_dir_all(&temp_dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_sec04_sec05_concurrent_load_and_plaintext_bak_reencrypt() {
+        use crate::crypto::KeychainStatus;
+        use secrecy::SecretVec;
+        use std::sync::Arc;
+
+        let temp_dir = std::env::temp_dir().join(format!(
+            "chronoward_test_sec04_{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        fs::create_dir_all(&temp_dir).unwrap();
+
+        let key = SecretVec::new(vec![11u8; 32]);
+        let state = Arc::new(AppState::new(
+            temp_dir.clone(),
+            KeychainStatus::Available { is_new_key: true },
+            Some(key),
+        ));
+
+        // Legacy plaintext settings.json.bak with missing primary
+        let bak_path = state.settings_path().with_extension("json.bak");
+        fs::write(&bak_path, r#"{"theme": "aurora", "hourIncrement": 0.25}"#).unwrap();
+
+        let s1 = Arc::clone(&state);
+        let s2 = Arc::clone(&state);
+        let (r1, r2) = tokio::join!(load_settings_impl(&s1), load_settings_impl(&s2));
+        let loaded1 = r1.unwrap();
+        let loaded2 = r2.unwrap();
+        assert_eq!(loaded1.theme, "aurora");
+        assert_eq!(loaded2.theme, "aurora");
+        assert_eq!(loaded1.hour_increment, 0.25);
+
+        let disk = fs::read_to_string(state.settings_path()).unwrap();
+        assert!(disk.starts_with("enc1:"));
 
         fs::remove_dir_all(&temp_dir).unwrap();
     }
