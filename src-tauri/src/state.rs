@@ -293,6 +293,46 @@ impl HudConfig {
     }
 }
 
+// ── Live Overlay Timer State (DOC-01 Option A) ───────────────────────────────
+
+/// Snapshot of the currently active Pomodoro or row timer displayed in the floating desktop overlay pill.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OverlayTimerState {
+    pub active: bool,
+    pub running: bool,
+    pub mode: String,
+    pub label: String,
+    pub time_str: String,
+}
+
+impl OverlayTimerState {
+    pub fn sanitize(&mut self) {
+        const VALID_MODES: [&str; 5] = [
+            "idle",
+            "pomodoro-work",
+            "pomodoro-short",
+            "pomodoro-long",
+            "timer",
+        ];
+        if !VALID_MODES.contains(&self.mode.as_str()) {
+            self.mode = if self.active {
+                "timer".to_string()
+            } else {
+                "idle".to_string()
+            };
+        }
+        self.label = self.label.trim().chars().take(24).collect();
+        self.time_str = self.time_str.trim().chars().take(16).collect();
+        if !self.active {
+            self.running = false;
+            self.mode = "idle".to_string();
+            self.label.clear();
+            self.time_str.clear();
+        }
+    }
+}
+
 // ── Emergency mode ────────────────────────────────────────────────────────────
 
 /// Describes why the app is in emergency mode and what the user/IT should do.
@@ -338,6 +378,9 @@ pub struct AppState {
 
     /// Runtime flag to block all writes if a critical load fails (e.g. unrecoverable decrypt failure).
     pub write_protected: std::sync::atomic::AtomicBool,
+
+    /// Latest active timer snapshot displayed in the floating desktop overlay pill.
+    pub overlay_timer: Mutex<OverlayTimerState>,
 }
 
 impl AppState {
@@ -358,6 +401,7 @@ impl AppState {
             write_lock: tokio::sync::Mutex::new(()),
             crypto_key,
             write_protected: std::sync::atomic::AtomicBool::new(false),
+            overlay_timer: Mutex::new(OverlayTimerState::default()),
         }
     }
 
@@ -625,5 +669,35 @@ mod tests {
         assert_eq!(s.pomo_short_break_minutes, 60);
         assert_eq!(s.pomo_long_break_minutes, 1);
         assert_eq!(s.pomo_sessions_before_long_break, 12);
+    }
+
+    #[test]
+    fn test_doc01_overlay_timer_state_sanitize_and_camel_case() {
+        let mut active = OverlayTimerState {
+            active: true,
+            running: true,
+            mode: "invalid-mode".to_string(),
+            label: "  DEEP FOCUS SESSION OVERFLOWING  ".to_string(),
+            time_str: " 24:59 ".to_string(),
+        };
+        active.sanitize();
+        assert_eq!(active.mode, "timer");
+        assert!(active.label.chars().count() <= 24);
+        assert_eq!(active.time_str, "24:59");
+        let json = serde_json::to_string(&active).unwrap();
+        assert!(json.contains("\"timeStr\":\"24:59\""));
+
+        let mut idle = OverlayTimerState {
+            active: false,
+            running: true,
+            mode: "pomodoro-work".to_string(),
+            label: "FOCUS".to_string(),
+            time_str: "10:00".to_string(),
+        };
+        idle.sanitize();
+        assert!(!idle.running);
+        assert_eq!(idle.mode, "idle");
+        assert!(idle.label.is_empty());
+        assert!(idle.time_str.is_empty());
     }
 }

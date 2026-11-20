@@ -61,10 +61,10 @@ pub fn run() {
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
                     use tauri_plugin_global_shortcut::{Code, Modifiers, ShortcutState};
-                    if event.state() == ShortcutState::Pressed {
-                        if shortcut.matches(Modifiers::CONTROL | Modifiers::SHIFT, Code::Space) {
-                            commands::window::toggle_hud(app);
-                        }
+                    if event.state() == ShortcutState::Pressed
+                        && shortcut.matches(Modifiers::CONTROL | Modifiers::SHIFT, Code::Space)
+                    {
+                        commands::window::toggle_hud(app);
                     }
                 })
                 .build(),
@@ -86,6 +86,8 @@ pub fn run() {
             commands::window::minimize_to_tray,
             commands::window::toggle_hud_cmd,
             commands::window::hide_hud_cmd,
+            commands::window::update_overlay_timer,
+            commands::window::get_overlay_timer_state,
         ])
         .setup(|app| {
             use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut};

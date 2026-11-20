@@ -5,10 +5,17 @@
   <title>ChronoWard Overlay</title>
   <link rel="stylesheet" href="overlay.css" />
 </head>
-<body data-position="top-right">
+<body data-position="top-right" data-timer-mode="idle">
   <button type="button" id="btn" aria-label="Restore ChronoWard">
     <img src="icon.png" alt="ChronoWard" draggable="false" />
+    <span class="overlay-timer-pill" id="timerPill">
+      <span class="overlay-timer-dot" aria-hidden="true"></span>
+      <span class="overlay-timer-meta">
+        <span class="overlay-timer-time" id="overlayTimerText">00:00</span>
+        <span class="overlay-timer-label" id="overlayTimerLabel">FOCUS</span>
+      </span>
+    </span>
   </button>
-  <script src="overlay.js"></script>
+  <script type="module" src="overlay.js"></script>
 </body>
 </html>

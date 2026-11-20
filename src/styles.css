@@ -444,18 +444,6 @@ html, body {
 }
 
 /* =========== 7. AUTHENTIC M3 SWITCH (.toggle-switch) =========== */
-.project-mode-toggle {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.toggle-label {
-  font-size: 12px;
-  color: var(--md-sys-color-on-surface-variant);
-  font-family: var(--font-mono);
-  letter-spacing: 0.05em;
-}
-
 .toggle-switch {
   position: relative;
   display: inline-flex;
@@ -1251,17 +1239,11 @@ tr:hover .row-menu-btn,
   box-shadow: 0 0 0 2px var(--accent-glow);
   font-weight: 700;
 }
-.weekly-day-chip.incomplete {
-  border-color: var(--md-sys-color-error);
-  color: var(--md-sys-color-on-error-container);
-  background: var(--md-sys-color-error-container);
-}
 .weekly-day-chip .chip-status {
   font-size: 10px;
   flex-shrink: 0;
 }
 .weekly-day-chip.completed .chip-status::after { content: '✓'; }
-.weekly-day-chip.incomplete .chip-status::after { content: '✗'; }
 
 /* =========== 13. POMODORO FOCUS MODE (CLEAN SLATE) =========== */
 .clean-slate-container {
@@ -1863,71 +1845,6 @@ tr:hover .row-menu-btn,
 .open-range-desc-btn {
   cursor: pointer;
   line-height: 1;
-}
-
-.imported-file-card {
-  background: var(--md-sys-color-surface-container);
-  border: 1px solid var(--md-sys-color-outline-variant);
-  border-radius: var(--md-sys-shape-corner-large);
-  margin-bottom: 20px;
-  overflow: hidden;
-}
-.file-card-header {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 14px 18px;
-  border-bottom: 1px solid var(--md-sys-color-outline-variant);
-  background: var(--md-sys-color-surface-container-high);
-}
-.file-card-name {
-  font-family: var(--font-mono);
-  font-size: 13px;
-  color: var(--md-sys-color-primary);
-  font-weight: 600;
-  flex: 1;
-}
-
-.imported-table { width: 100%; }
-.imported-table th {
-  padding: 10px 14px;
-  text-align: left;
-  font-family: var(--font-mono);
-  font-size: 10px;
-  letter-spacing: 0.1em;
-  color: var(--md-sys-color-on-surface-variant);
-  text-transform: uppercase;
-  background: var(--md-sys-color-surface-container-high);
-  border-bottom: 1px solid var(--md-sys-color-outline-variant);
-}
-.imported-table td {
-  padding: 10px 14px;
-  font-size: 13px;
-  color: var(--md-sys-color-on-surface);
-  border-bottom: 1px solid var(--md-sys-color-outline-variant);
-}
-.imported-table tr:last-child td { border-bottom: none; }
-.imported-table tr:hover td { background: var(--md-sys-color-surface-container-highest); }
-
-.copy-task-btn {
-  background: var(--md-sys-color-surface-container-high);
-  border: 1px solid var(--md-sys-color-outline-variant);
-  border-radius: var(--md-sys-shape-corner-extra-small);
-  color: var(--md-sys-color-on-surface-variant);
-  font-size: 11px;
-  padding: 4px 10px;
-  cursor: pointer;
-  transition: all var(--transition);
-  font-family: var(--font-mono);
-}
-.copy-task-btn:hover {
-  border-color: var(--md-sys-color-primary);
-  color: var(--md-sys-color-primary);
-}
-.copy-task-btn.copied {
-  border-color: var(--md-sys-color-secondary);
-  color: var(--md-sys-color-on-secondary-container);
-  background: var(--md-sys-color-secondary-container);
 }
 
 /* =========== 15. M3 SETTINGS VIEW & THEME GRID =========== */

@@ -7,10 +7,10 @@
 | **01** | `01_requirements_and_tickets/` | Dual 12/12 Ticket Spec & ADHD/ASD UX | ✅ Completed | `output/ticket_tracking_spec.md` |
 | **02** | `02_security_and_audit/` | AES-256-GCM, Backup Recovery & Window ACLs | ✅ Completed | `output/security_and_audit_report.md` |
 | **03** | `03_core_implementation/` | Rust IPC Commands, Pomodoro Engine & ES6 Store | ✅ Completed | `output/implementation_summary.md` |
-| **04** | `04_verification_and_testing/` | Node.js (27/27) & Cargo (27/27) Unit Tests | ✅ Completed | `output/test_verification_report.md` |
-| **05** | `05_release_packaging/` | v2.0.5 Release Diff, Branch Sync & Tagging | 🟡 In Progress | `output/version_diff_and_release_plan.md` |
-| **06** | `06_code_review/` | Pass 1, Pass 2 & M3 Code Review + Remediation | ✅ Completed | `output/code_review_report.md` |
-| **07** | `07_ui_m3_redesign/` | Material Design 3 UI, HCT Color & Pomodoro UX | ✅ Completed | `output/m3_design_system_spec.md` |
+| **04** | `04_verification_and_testing/` | Node.js (33/33), Cargo (35/35), Clippy & Audit | ✅ Completed | `output/test_verification_report.md` |
+| **05** | `05_release_packaging/` | Release Diff, Branch Sync & Tagging | 🟡 In Progress | `output/version_diff_and_release_plan.md` |
+| **06** | `06_code_review/` | Pass 1–4 Code Review & Full Remediation | ✅ Completed | `output/pass4_ui_dev_review.md` |
+| **07** | `07_ui_m3_redesign/` | Material Design 3 UI, Tonal Color & Pomodoro UX | ✅ Completed | `output/m3_design_system_spec.md` |
 
 ---
 

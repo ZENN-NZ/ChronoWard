@@ -3,6 +3,13 @@
    Floating Desktop Overlay Dock & Live Timer Pill (Strict CSP Compliant)
    ========================================================================== */
 
+@font-face {
+  font-family: 'DM Mono';
+  src: url('fonts/DMMono-Medium.woff2') format('woff2');
+  font-weight: 500;
+  font-style: normal;
+}
+
 * {
   margin: 0;
   padding: 0;
@@ -45,20 +52,21 @@ body[data-position="bottom-left"]  { justify-content: flex-start; align-items: f
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  border: none;
+  border: 1px solid transparent;
   background: transparent;
   outline: none;
   border-radius: 18px;
-  transition: width 0.35s cubic-bezier(0.05, 0.7, 0.1, 1.0),
-              height 0.35s cubic-bezier(0.05, 0.7, 0.1, 1.0),
+  transition: width 0.3s cubic-bezier(0.05, 0.7, 0.1, 1.0),
+              height 0.3s cubic-bezier(0.05, 0.7, 0.1, 1.0),
               transform 0.2s cubic-bezier(0.05, 0.7, 0.1, 1.0),
               opacity 0.2s cubic-bezier(0.05, 0.7, 0.1, 1.0),
               background-color 0.25s ease,
-              border-color 0.25s ease;
-  opacity: 0.95;
+              border-color 0.25s ease,
+              box-shadow 0.25s ease;
+  opacity: 0.96;
 }
-#btn:hover  { transform: scale(1.06); opacity: 1; }
-#btn:active { transform: scale(0.95); }
+#btn:hover  { transform: scale(1.04); opacity: 1; }
+#btn:active { transform: scale(0.96); }
 #btn:focus-visible {
   outline: 2px solid var(--md-sys-color-primary, #b9c3ff);
   outline-offset: 2px;
@@ -71,30 +79,133 @@ body[data-position="bottom-left"]  { justify-content: flex-start; align-items: f
   border-radius: 14px;
   pointer-events: none;
   flex-shrink: 0;
-  transition: width 0.35s cubic-bezier(0.05, 0.7, 0.1, 1.0),
-              height 0.35s cubic-bezier(0.05, 0.7, 0.1, 1.0),
-              border-radius 0.35s cubic-bezier(0.05, 0.7, 0.1, 1.0);
+  transition: width 0.3s cubic-bezier(0.05, 0.7, 0.1, 1.0),
+              height 0.3s cubic-bezier(0.05, 0.7, 0.1, 1.0),
+              border-radius 0.3s cubic-bezier(0.05, 0.7, 0.1, 1.0);
 }
 
-/* Compact mode: smaller icon docked in configured corner/side */
-body.compact #btn {
+.overlay-timer-pill {
+  display: none;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.overlay-timer-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--md-sys-color-outline, #8a8fb2);
+  flex-shrink: 0;
+}
+
+.overlay-timer-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  line-height: 1.1;
+  min-width: 0;
+}
+
+.overlay-timer-time {
+  font-family: 'DM Mono', monospace;
+  font-size: 16px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+  color: var(--md-sys-color-on-surface, #dee1fc);
+}
+
+.overlay-timer-label {
+  font-family: 'DM Mono', monospace;
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--md-sys-color-on-surface-variant, #c0c4ea);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 112px;
+}
+
+/* Warning glow on idle dock icon */
+body.warning-active:not(.timer-active) #btn {
+  box-shadow: 0 0 0 2px var(--md-sys-color-tertiary, #ffb4a4);
+}
+
+/* Live Active-Timer Glassmorphic Pill (DOC-01 Option A) */
+body.timer-active #btn {
+  width: 192px;
+  height: 52px;
+  padding: 0 14px 0 8px;
+  gap: 8px;
+  justify-content: flex-start;
+  border-radius: 9999px;
+  background: var(--md-sys-color-surface-container-high, rgba(33, 34, 48, 0.95));
+  border-color: var(--md-sys-color-primary, #b9c3ff);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+}
+
+body.timer-active #btn img {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+}
+
+body.timer-active .overlay-timer-pill {
+  display: flex;
+}
+
+body.timer-active.timer-running .overlay-timer-dot {
+  background: var(--md-sys-color-primary, #b9c3ff);
+  animation: overlay-pulse 1.4s ease-in-out infinite;
+}
+
+body.timer-active[data-timer-mode="pomodoro-short"] #btn,
+body.timer-active[data-timer-mode="timer"] #btn {
+  border-color: var(--md-sys-color-tertiary, #ffb4a4);
+}
+
+body.timer-active.timer-running[data-timer-mode="pomodoro-short"] .overlay-timer-dot,
+body.timer-active.timer-running[data-timer-mode="timer"] .overlay-timer-dot {
+  background: var(--md-sys-color-tertiary, #ffb4a4);
+}
+
+body.timer-active[data-timer-mode="pomodoro-long"] #btn {
+  border-color: var(--md-sys-color-secondary, #c0c4ea);
+}
+
+body.timer-active.timer-running[data-timer-mode="pomodoro-long"] .overlay-timer-dot {
+  background: var(--md-sys-color-secondary, #c0c4ea);
+}
+
+@keyframes overlay-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(0.8); }
+}
+
+/* Compact mode: smaller icon docked in configured corner/side (idle only) */
+body.compact:not(.timer-active) #btn {
   width: 36px;
   height: 36px;
 }
-body.compact #btn img {
+body.compact:not(.timer-active) #btn img {
   width: 30px;
   height: 30px;
   border-radius: 10px;
 }
 
 /* Expanding back to original full size when hovered */
-body.compact #btn:hover {
+body.compact:not(.timer-active) #btn:hover {
   width: 64px;
   height: 64px;
   transform: scale(1);
   opacity: 1;
 }
-body.compact #btn:hover img {
+body.compact:not(.timer-active) #btn:hover img {
   width: 52px;
   height: 52px;
   border-radius: 14px;

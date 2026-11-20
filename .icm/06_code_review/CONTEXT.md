@@ -18,8 +18,8 @@
 5. Trace end-to-end failure paths (keychain loss, decrypt failure, power loss, midnight rollover) across the IPC boundary rather than reviewing files in isolation.
 6. Classify each finding: **Critical** (data loss / security break), **High** (core feature broken), **Medium** (correctness, hardening, UX invariant), **Low** (hygiene, drift, dead code).
 7. Every finding must cite file + line range, describe impact, and propose a concrete fix. Do not modify source code in this stage.
-8. Run deterministic, side-effect-free checks only (`npm test`). Do NOT run `cargo test` until finding M1 is resolved (it touches the real OS keychain).
+8. Run deterministic verification suite via `pwsh -File .icm/scripts/run_tests.ps1` (`npm test`, `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo audit --deny unsound`). All tests are isolated from the real OS keychain.
 
 ## Outputs
-- `output/code_review_report.md`: Severity-ranked findings with evidence, impact and recommended fix, plus a prioritised remediation order.
-- **Review Gate**: Human triages each finding (accept / defer / reject). Accepted Critical and High findings become Stage 03 rework items and must gain regression tests in Stage 04 before Stage 05 (v2.0.5 release) can be signed off.
+- `output/code_review_report.md`: Pass 1–2 findings & remediation record.
+- `output/pass4_ui_dev_review.md`: Pass 4 comprehensive security, feature, UX/UI, and doc-vs-code review report (remediated across Phases 1–5 on `fix/code-review-remediation`).

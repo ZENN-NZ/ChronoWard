@@ -1,20 +1,20 @@
 # Material Design 3 (M3 / Material You), HCT Color System & Pomodoro UX Specification
 
-## Status: Implemented & Verified (`UI/Dev` Branch — 2026-10-31)
+## Status: Implemented & Verified (Pass 4 Remediation Complete — 2026-11-20)
 
 ---
 
-## 1. Perceptual HCT Color Engine (`src/m3-color.js`)
+## 1. Perceptual M3 Tonal Color Engine (`src/m3-color.js`)
 
-ChronoWard implements Google Material Design 3's perceptual color architecture in pure zero-dependency ES6 JavaScript (`src/m3-color.js`), enabling deterministic dynamic color generation offline under `connect-src 'none'`.
+ChronoWard implements a perceptual Material Design 3 tonal color architecture in pure zero-dependency ES6 JavaScript (`src/m3-color.js`), enabling deterministic dynamic color generation offline under `connect-src 'none'`.
 
 ### 1.1 Color Space Pipeline
-- **Forward Transform (`hexToHct`):** Hex $\rightarrow$ linearized sRGB $\rightarrow$ CIE XYZ (D65 illuminant) $\rightarrow$ CIE $L^*a^*b^*$ $\rightarrow$ cylindrical $L^*C^*h^\circ$ (`Hue` $0\text{–}360^\circ$, `Chroma` $0\text{–}120$, `Tone` $0\text{–}100$).
+- **Forward Transform (`hexToHct`):** Hex $\rightarrow$ linearized sRGB $\rightarrow$ CIE XYZ (D65 illuminant) $\rightarrow$ CIE $L^*a^*b^*$ $\rightarrow$ cylindrical $L^*C^*h^\circ$ (CIELAB LCH perceptual approximation of HCT: `Hue` $0\text{–}360^\circ$, `Chroma` $0\text{–}120$, `Tone` $0\text{–}100$).
 - **Inverse Transform (`hctToHex`):** Target `(H, C, T)` $\rightarrow$ binary-searched maximum in-gamut chroma $C' \le C$ at constant Hue $H$ and perceptual lightness $T$ $\rightarrow$ sRGB Hex, guaranteeing zero hue shift when clamping high-chroma tones.
 - **Achromatic Seed Guard:** When seed Chroma $C < 5$ (e.g., `void` `#a0a0a0`), `primary`, `secondary`, `tertiary`, `neutral`, and `neutralVariant` palettes preserve `Chroma = 0` for pure monochrome rendering without floating-point color cast.
 
 ### 1.2 Six Key Tonal Palettes (`generateM3TonalPalette`)
-From any seed color `(H, C, T)` and optional material overrides (`neutralChroma`, `neutralVariantChroma`, `secondaryChroma`, `tertiaryChroma`, `tertiaryHueShift`, `surfaceTones`), 6 tonal palettes are generated across 24 tone steps (`0, 4, 6, 10, 12, 17, 20, 22, 24, 25, 30, 35, 40, 50, 60, 70, 80, 87, 90, 92, 94, 95, 96, 98, 99, 100`):
+From any seed color `(H, C, T)` and optional material overrides (`neutralChroma`, `neutralVariantChroma`, `secondaryChroma`, `tertiaryChroma`, `tertiaryHueShift`, `surfaceTones`), 6 tonal palettes are generated across **29 `TONE_STEPS`** (`0, 1, 3, 4, 6, 8, 10, 12, 17, 20, 22, 24, 25, 30, 35, 40, 50, 60, 70, 80, 87, 90, 92, 94, 95, 96, 98, 99, 100`):
 1. **Primary (`a1`):** Hue $H$, Chroma $\max(48, C)$ (or $0$ if achromatic)
 2. **Secondary (`a2`):** Hue $H$, Chroma $16$ (or custom `secondaryChroma`)
 3. **Tertiary (`a3`):** Hue $(H + \Delta H_{\text{tert}}) \bmod 360^\circ$, Chroma $24$ (or custom `tertiaryChroma`)
@@ -53,6 +53,7 @@ Generates **34 `--md-sys-color-*` tokens** + **16 legacy aliases** (`--bg`, `--b
 - **Interactive M3 Focus Card (`#pomoCard` in `src/index.html` & `src/app.js`):**
   - M3 Segmented Phase Switcher (`#pomoPhaseWorkBtn`, `#pomoPhaseShortBreakBtn`, `#pomoPhaseLongBreakBtn`).
   - Collapsible `⚙ Setup` configuration panel (`#pomoConfigPanel`) with preset filter chips, duration inputs, and automation toggles (`Auto-start Breaks`, `Auto-start Focus`, `Auto-log to Sheet`, `🔔 Sound Chime` via Web Audio API synthesizer `playPomodoroChime`).
-  - Expressive SVG circular progress ring (`calculatePomodoroRingOffset`), visual cycle dots (`#pomoSessionDots`), and full transport controls (`↺ Reset`, `▶ Start Focus`, `⏭ Skip`, `✓ Log to Sheet`).
+  - Expressive SVG circular countdown ring (`calculatePomodoroRingOffset` — drains from full to empty as time passes), keyboard-accessible ring toggle (`role="button" tabindex="0"`), visual cycle dots (`#pomoSessionDots`), keyboard shortcuts (`Space`, `R`, `S`, `Esc`), persistent timer/stats across restarts, and full transport controls (`↺ Reset`, `▶ Start Focus`, `⏭ Skip`, `✓ Log to Sheet`).
+  - Live Desktop Overlay Pill (`src/overlay.html`, `src/overlay.js`, `src/overlay.css`) displaying active Pomodoro / row timer countdown when minimized to tray, collapsing to `36×36` dock icon when idle.
 - **Persisted Settings (`src-tauri/src/state.rs` & `.icm/_config/data_schema.json`):**
   - `pomoWorkMinutes`, `pomoShortBreakMinutes`, `pomoLongBreakMinutes`, `pomoSessionsBeforeLongBreak`, `pomoAutoStartBreaks`, `pomoAutoStartWork`, `pomoAutoLogWork`, `pomoSoundEnabled`.

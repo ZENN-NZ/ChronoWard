@@ -21,36 +21,18 @@ import { store } from './state.js';
 import * as timersModule from './timers.js';
 import { M3_THEMES, applyM3ThemeToDocument } from './m3-color.js';
 
-const invoke = (cmd, args) => window.__TAURI__?.core?.invoke(cmd, args) ?? Promise.resolve();
-const listen = (event, handler) => window.__TAURI__?.event?.listen(event, handler) ?? Promise.resolve(() => {});
-const emit = (event, payload) => window.__TAURI__?.event?.emit(event, payload) ?? Promise.resolve();
-
 // ---- State ----
 let settings             = {};
 let sheets               = {};
 let timers               = {};
 let currentDate          = '';
 let projectMode          = false;
-let detailedMode           = false;
+let detailedMode         = false;
 let activeDescTimerId    = null;
 let isCleanSlateMode     = false;    // Clean Slate Isolation Mode state
 
-let rowCounter      = 0;
 let dataChangeTimer = null;
-
-const FALLBACK_THEMES = [
-  { id: 'midnight', name: 'Midnight', seed: '#3b7cf5', isDark: true,  isOled: false, colors: ['#0e1225', '#b9c3ff', '#ffb4a4'] },
-  { id: 'obsidian', name: 'Obsidian', seed: '#9d5cff', isDark: true,  isOled: false, colors: ['#0f0814', '#dab9ff', '#ffb68e'] },
-  { id: 'aurora',   name: 'Aurora',   seed: '#00d4ff', isDark: true,  isOled: false, colors: ['#0c1518', '#3cd7ff', '#c0c3f0'] },
-  { id: 'ember',    name: 'Ember',    seed: '#ff6630', isDark: true,  isOled: false, colors: ['#19120e', '#ffb59a', '#cbc99b'] },
-  { id: 'forest',   name: 'Forest',   seed: '#44d980', isDark: true,  isOled: false, colors: ['#0e1510', '#4de086', '#88d2dc'] },
-  { id: 'rose',     name: 'Rose',     seed: '#e066cc', isDark: true,  isOled: false, colors: ['#171216', '#ffabee', '#f4b8af'] },
-  { id: 'steel',    name: 'Steel',    seed: '#8899cc', isDark: true,  isOled: false, colors: ['#121319', '#b3c5ff', '#ebb8d5'] },
-  { id: 'void',     name: 'Void',     seed: '#a0a0a0', isDark: true,  isOled: true,  colors: ['#000000', '#c6c6c6', '#c6c6c6'] },
-  { id: 'neon',     name: 'Neon',     seed: '#00ffcc', isDark: true,  isOled: false, colors: ['#0c1512', '#00e0b3', '#8dd0e8'] },
-  { id: 'light',    name: 'Light',    seed: '#5b6af0', isDark: false, isOled: false, colors: ['#faf9ff', '#3551d2', '#824f61'] },
-];
-const THEMES = (typeof M3_THEMES !== 'undefined' && Array.isArray(M3_THEMES) && M3_THEMES.length) ? M3_THEMES : FALLBACK_THEMES;
+const THEMES = M3_THEMES;
 
 
 
@@ -61,10 +43,10 @@ async function init() {
   setupStaticListeners();
   setupEventListeners();
 
-  const loadedSettings = await invoke('load_settings');
+  const loadedSettings = await api.loadSettings();
   store.settings = loadedSettings || {};
   settings = store.settings;
-  const sheetsResult = await invoke('load_sheets');
+  const sheetsResult = await api.loadSheets();
 
   // Handle emergency mode (Decision 1c-ii)
   let pendingEmergencyInfo = null;
@@ -87,7 +69,7 @@ async function init() {
     }
   }
 
-  const loadedTimers = await invoke('load_timers');
+  const loadedTimers = await api.loadTimers();
   store.timers = loadedTimers || {};
   timers = store.timers;
 
@@ -100,7 +82,7 @@ async function init() {
     settings.installedAt = installedAt;
     if (!store.isEmergencyMode) {
       store.settings = settings;
-      invoke('save_settings', { settings }).catch(err => console.error(err));
+      api.saveSettings(settings).catch(err => console.error(err));
     }
   }
 
@@ -153,14 +135,14 @@ async function init() {
   window.lastActivity = Date.now();
 
   // Tell main process we're ready — triggers emergency-mode event if needed
-  await emit('renderer-ready');
+  await api.emitEvent('renderer-ready');
 
   // Idle detection (FUNC-06): if visible window has been unfocused & idle for >1 min, minimize to tray
   // Never fire while document.hidden is true (already hidden in tray) to avoid overlay spam.
   setInterval(() => {
     if (!isWindowFocused && !document.hidden && Date.now() - window.lastActivity > 60 * 1000) {
       window.lastActivity = Date.now();
-      invoke('minimize_to_tray').catch(() => {});
+      api.minimizeToTray().catch(() => {});
     }
   }, 10000);
 
@@ -325,7 +307,7 @@ function setupStaticListeners() {
   const persistAppearanceChange = (debounced = false) => {
     if (store.isEmergencyMode) return;
     store.settings = settings;
-    const doSave = () => invoke('save_settings', { settings }).catch(err => console.error('save_settings failed:', err));
+    const doSave = () => api.saveSettings(settings).catch(err => console.error('save_settings failed:', err));
     if (debounced) {
       clearTimeout(customSeedSaveTimer);
       customSeedSaveTimer = setTimeout(doSave, 250);
@@ -391,13 +373,13 @@ async function setupEventListeners() {
   store.on('hud-entry-added', async (payload) => {
     const reqTimerId = payload?.row?.timerId;
     if (store.isEmergencyMode) {
-      emit('hud-entry-failed', { error: 'Read-only mode', timerId: reqTimerId });
+      api.emitEvent('hud-entry-failed', { error: 'Read-only mode', timerId: reqTimerId });
       return;
     }
 
     const validation = validateHudPayload(payload);
     if (!validation.isValid) {
-      emit('hud-entry-failed', { error: validation.error, timerId: reqTimerId });
+      api.emitEvent('hud-entry-failed', { error: validation.error, timerId: reqTimerId });
       return;
     }
     const safeRow = validation.safeRow;
@@ -408,10 +390,10 @@ async function setupEventListeners() {
       const ok = await saveCurrentSheet();
       if (ok) {
         if (isCleanSlateMode) refreshCleanSlateTaskOptions();
-        emit('hud-entry-saved', { date: payload.date, timerId: safeRow.timerId });
+        api.emitEvent('hud-entry-saved', { date: payload.date, timerId: safeRow.timerId });
         showToast('⚡ Quick log entry added');
       } else {
-        emit('hud-entry-failed', { error: lastSaveError || 'Failed to save timesheet', timerId: safeRow.timerId });
+        api.emitEvent('hud-entry-failed', { error: lastSaveError || 'Failed to save timesheet', timerId: safeRow.timerId });
       }
     } else {
       if (!sheets[payload.date]) sheets[payload.date] = [];
@@ -420,10 +402,10 @@ async function setupEventListeners() {
       const ok = await flushSheetsToDisk();
       if (ok) {
         renderWeeklyCompletion();
-        emit('hud-entry-saved', { date: payload.date, timerId: safeRow.timerId });
+        api.emitEvent('hud-entry-saved', { date: payload.date, timerId: safeRow.timerId });
         showToast('⚡ Quick log entry added');
       } else {
-        emit('hud-entry-failed', { error: lastSaveError || 'Failed to save timesheet', timerId: safeRow.timerId });
+        api.emitEvent('hud-entry-failed', { error: lastSaveError || 'Failed to save timesheet', timerId: safeRow.timerId });
       }
     }
   });
@@ -528,8 +510,8 @@ function applyTheme(themeId, shouldSave = true) {
     document.body.className = `theme-${themeId}`;
   }
 
-  // Broadcast theme update to any secondary windows (like Quick Capture HUD)
-  emit('theme-updated', {
+  // Broadcast theme update to secondary windows (Quick Capture HUD & Desktop Overlay)
+  api.emitEvent('theme-updated', {
     themeId,
     customSeedEnabled,
     customSeedColor,
@@ -547,7 +529,7 @@ function applyTheme(themeId, shouldSave = true) {
     settings.themeBaseOffset = baseOffset;
     if (!store.isEmergencyMode) {
       store.settings = settings;
-      invoke('save_settings', { settings }).catch(err => console.error('save_settings failed:', err));
+      api.saveSettings(settings).catch(err => console.error('save_settings failed:', err));
     }
   }
 
@@ -678,7 +660,7 @@ async function saveSettings() {
 
   store.settings = settings;
   try {
-    await invoke('save_settings', { settings });
+    await api.saveSettings(settings);
     // FUNC-02: Preserve/recompute active rotated theme instead of reverting to stale settings.theme
     const activeTheme = computeRotatedThemeId(THEMES, settings);
     applyTheme(activeTheme, false);
@@ -716,7 +698,7 @@ function toggleProjectMode() {
   document.getElementById('settingProjectMode').checked = projectMode;
   settings.projectMode = projectMode;
   applyProjectMode();
-  if (!store.isEmergencyMode) invoke('save_settings', { settings }).catch(err => console.error('save_settings failed:', err));
+  if (!store.isEmergencyMode) api.saveSettings(settings).catch(err => console.error('save_settings failed:', err));
 }
 
 function applyProjectMode() {
@@ -733,7 +715,7 @@ function toggleDetailedMode() {
   document.getElementById('settingDetailedMode').checked = detailedMode;
   settings.detailedMode = detailedMode;
   applyDetailedMode();
-  if (!store.isEmergencyMode) invoke('save_settings', { settings }).catch(err => console.error('save_settings failed:', err));
+  if (!store.isEmergencyMode) api.saveSettings(settings).catch(err => console.error('save_settings failed:', err));
 }
 
 function applyDetailedMode() {
@@ -849,7 +831,6 @@ function updateTimesheetViewHeader(date) {
 function loadSheetForDate(date) {
   updateTimesheetViewHeader(date);
   document.getElementById('timesheetBody').innerHTML = '';
-  rowCounter = 0;
   // FUNC-07: Reset bulk selection bar when switching dates
   const selectAllCheck = document.getElementById('selectAllCheck');
   if (selectAllCheck) {
@@ -888,7 +869,7 @@ async function flushSheetsToDisk() {
   try {
     do {
       savePending = false;
-      await invoke('save_sheets', { sheets });
+      await api.saveSheets(sheets);
       ok = true;
       lastSaveError = null;
     } while (savePending && !store.isEmergencyMode);
@@ -954,9 +935,8 @@ function collectRows() {
   return rows;
 }
 
-// ---- Row management ---- (unchanged from Electron version)
+// ---- Row management ----
 function addRow(data = null, insertAfterEl = null) {
-  rowCounter++;
   const timerId = data?.timerId || generateId();
   const tbody   = document.getElementById('timesheetBody');
   const tr      = document.createElement('tr');
@@ -1397,17 +1377,102 @@ function duplicateRow(timerId) {
   saveCurrentSheet();
 }
 
+// ---- Live Desktop Overlay Timer Sync (DOC-01 Option A) ----
+let lastOverlayTimerKey = '';
+
+function formatElapsedForOverlay(secs) {
+  const safe = Math.max(0, Math.floor(Number(secs) || 0));
+  const h = Math.floor(safe / 3600);
+  const m = Math.floor((safe % 3600) / 60);
+  const s = safe % 60;
+  const pad = n => String(n).padStart(2, '0');
+  return h > 0 ? `${pad(h)}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+}
+
+function buildOverlayTimerSnapshot() {
+  // 1. Running Pomodoro takes top priority
+  if (pomodoroState && pomodoroState.running) {
+    const remaining = timersModule.getPomodoroRemainingSecs(pomodoroState);
+    const modeMap = {
+      work: { mode: 'pomodoro-work', label: 'FOCUS' },
+      shortBreak: { mode: 'pomodoro-short', label: 'SHORT BREAK' },
+      longBreak: { mode: 'pomodoro-long', label: 'LONG BREAK' },
+    };
+    const meta = modeMap[pomodoroState.phase] || modeMap.work;
+    return {
+      active: true,
+      running: true,
+      mode: meta.mode,
+      label: meta.label,
+      timeStr: timersModule.formatPomodoroTime(remaining),
+    };
+  }
+
+  // 2. Active running row timer
+  const entries = Object.entries(timers || {});
+  for (const [id, t] of entries) {
+    if (id === '__pomodoro' || !t || !t.running) continue;
+    const elapsed = (t.elapsed || 0) + Math.floor((Date.now() - (t.startedAt || Date.now())) / 1000);
+    return {
+      active: true,
+      running: true,
+      mode: 'timer',
+      label: 'TIMER',
+      timeStr: formatElapsedForOverlay(elapsed),
+    };
+  }
+
+  // 3. Paused Pomodoro mid-session
+  if (pomodoroState) {
+    const remaining = timersModule.getPomodoroRemainingSecs(pomodoroState);
+    if (remaining > 0 && remaining < pomodoroState.durationSecs) {
+      const modeMap = {
+        work: { mode: 'pomodoro-work', label: 'PAUSED' },
+        shortBreak: { mode: 'pomodoro-short', label: 'BREAK PAUSED' },
+        longBreak: { mode: 'pomodoro-long', label: 'BREAK PAUSED' },
+      };
+      const meta = modeMap[pomodoroState.phase] || modeMap.work;
+      return {
+        active: true,
+        running: false,
+        mode: meta.mode,
+        label: meta.label,
+        timeStr: timersModule.formatPomodoroTime(remaining),
+      };
+    }
+  }
+
+  // 4. Idle — collapse overlay back to 36×36 dock icon
+  return {
+    active: false,
+    running: false,
+    mode: 'idle',
+    label: '',
+    timeStr: '',
+  };
+}
+
+function syncOverlayTimerState() {
+  const payload = buildOverlayTimerSnapshot();
+  const key = `${payload.active}|${payload.running}|${payload.mode}|${payload.label}|${payload.timeStr}`;
+  if (key === lastOverlayTimerKey) return;
+  lastOverlayTimerKey = key;
+  api.updateOverlayTimer(payload).catch(() => {});
+}
+
 // ---- Timers (decoupled via timers.js) ----
 function toggleTimer(timerId) {
-  timersModule.toggleTimer(timerId, store, updateCleanSlateView);
+  timersModule.toggleTimer(timerId, store, () => syncOverlayTimerState());
+  syncOverlayTimerState();
 }
 
 function stopTimer(timerId, silent = false) {
   timersModule.stopTimer(timerId, silent, store, { onDataChange, saveCurrentSheet });
+  syncOverlayTimerState();
 }
 
 function updateTimerDisplay(timerId) {
-  timersModule.updateTimerDisplay(timerId, store, updateCleanSlateView);
+  timersModule.updateTimerDisplay(timerId, store, () => syncOverlayTimerState());
 }
 
 let cleanSlateActiveTimerId = 'new';
@@ -1497,7 +1562,7 @@ function persistPomodoroConfigToSettings() {
 
   if (!store.isEmergencyMode) {
     store.settings = settings;
-    invoke('save_settings', { settings }).catch(err => console.error('save_settings failed:', err));
+    api.saveSettings(settings).catch(err => console.error('save_settings failed:', err));
   }
 }
 
@@ -2068,12 +2133,9 @@ function renderPomodoroUI(overrideRemainingSecs = null) {
       cleanSlateBtn.innerHTML = `<span>🍅 Pomodoro</span>`;
     }
   }
-}
 
-function updateCleanSlateView(_timerId, _secs, _timeStr) {
-  if (isCleanSlateMode) {
-    renderPomodoroUI();
-  }
+  // Sync live desktop overlay pill state
+  syncOverlayTimerState();
 }
 
 function updateSpatialRingOffset(remainingSecs, durationSecs = pomodoroState.durationSecs) {
@@ -2087,7 +2149,8 @@ function updateSpatialRingOffset(remainingSecs, durationSecs = pomodoroState.dur
 
 
 function restoreTimers() {
-  timersModule.restoreTimers(store, updateCleanSlateView);
+  timersModule.restoreTimers(store, () => syncOverlayTimerState());
+  syncOverlayTimerState();
 }
 
 
@@ -2128,9 +2191,7 @@ async function exportCSV() {
 
   const contentWithBOM = '\uFEFF' + lines.join('\r\n');
   try {
-    const result = await invoke('export_csv', {
-      payload: { content: contentWithBOM, date: dateStr }
-    });
+    const result = await api.exportCsv({ content: contentWithBOM, date: dateStr });
     if (result?.success) showToast(`Exported ✓`);
   } catch (err) {
     console.error('export_csv failed:', err);
@@ -2398,8 +2459,8 @@ function showBanner(current, required) {
   
   if (!isWarningBannerActive) {
     isWarningBannerActive = true;
-    invoke('set_warning_active', { active: true }).catch(() => {});
-    emit('warning-active').catch(() => {});
+    api.setWarningActive(true).catch(() => {});
+    api.emitEvent('warning-active').catch(() => {});
   }
 }
 
@@ -2407,8 +2468,8 @@ function hideBanner() {
   document.getElementById('hoursWarningBanner').classList.add('hidden');
   if (isWarningBannerActive) {
     isWarningBannerActive = false;
-    invoke('set_warning_active', { active: false }).catch(() => {});
-    invoke('set_always_on_top', { value: false }).catch(() => {});
+    api.setWarningActive(false).catch(() => {});
+    api.setAlwaysOnTop(false).catch(() => {});
   }
 }
 

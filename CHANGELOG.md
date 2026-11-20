@@ -1,5 +1,28 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- **Material Design 3 (M3) Dynamic Color Engine**: Offline-first tonal palette generator (`src/m3-color.js`) with 10 themes (including OLED Void and Light Mode), Dark / Light / Auto scheme mode switcher, Custom M3 Seed Color picker, and full WCAG AA (`>= 4.5:1`) verification across all 10 themes in both Dark and Light modes.
+- **Full Pomodoro Focus Mode**: Expanded Clean Slate into a full drift-free Pomodoro timer (`src/timers.js`, `src/app.js`) with Focus / Short Break / Long Break phases, presets (`Classic 25/5/15`, `Deep Work 50/10/25`, `ADHD Sprint 15/3/10`), Web Audio chime notifications, keyboard shortcuts (`Space`, `R`, `S`, `Esc`), draining visual countdown ring, persistent timer/stats across restarts, and auto-logging to today's sheet.
+- **Live Active-Timer Desktop Overlay Pill**: Minimizing ChronoWard while a Pomodoro or row timer is active dynamically expands the floating desktop overlay (`src/overlay.html`, `src/overlay.js`, `src-tauri/src/commands/window.rs`) into an M3-themed glassmorphic countdown pill, collapsing back to the `36×36` dock icon after 5 seconds when idle.
+- **UX & Accessibility Polish**: Dynamic header date title + `Today` quick-jump button, 5-second M3 Snackbar **Undo** for single and bulk row deletion, clickable weekly completion chips, full keyboard accessibility (focusable switches, `:focus-visible` outlines, modal `role="dialog"` focus trapping & focus restoration, `prefers-reduced-motion` support), native `color-scheme` dark/light controls, and `"Rest & Recharge"` framing in View Timesheets.
+
+### Security
+- **Emergency Mode Data Preservation (`SEC-01`)**: Guarded `load_settings_impl` and startup autostart sync against read-only mode so encrypted `settings.json` is never quarantined or mutated when the OS keychain is unavailable.
+- **Rust Dependency Patching (`SEC-02`)**: Upgraded `tokio` to `=1.54.1` (resolving `RUSTSEC-2026-0386`), trimmed Tokio features from `full` to minimal required features, upgraded `rustix` to `1.1.6` (`RUSTSEC-2026-0486`) and `async-executor` to `1.14.1`.
+- **Least-Privilege Capabilities & Window ACLs (`SEC-03`)**: Removed wildcard `core:default` / `core:event:default` from `src-tauri/capabilities/{main,hud,overlay}.json`, added Rust `window.label()` ACL checks to window and settings commands, and introduced minimal read-only `load_hud_config` for the Quick Capture HUD.
+- **Strict CSP (`SEC-07`)**: Extracted inline `<style>` blocks into `src/hud.css` and `src/overlay.css`, removed all inline HTML `style="..."` attributes and JS `cssText` assignments, and tightened CSP in `src-tauri/tauri.conf.json` to `script-src 'self'; style-src 'self'`.
+- **Persistence, Validation & CSPRNG Hardening (`SEC-04`, `SEC-05`, `SEC-06`, `SEC-08`)**: Serialized cold settings/sheets `.bak` recovery under `write_lock`, auto-re-encrypted recovered legacy plaintext `.bak` files, added `Settings::sanitize()` and `sanitize_export_date()` validation, and switched key/nonce generation in `crypto.rs` to `rand::rngs::OsRng`.
+
+### Fixed
+- **M3 Token Cascade & Light Mode Selectors (`UI-01`, `UI-02`)**: Removed static `.theme-*` variable redeclarations from `src/styles.css` that shadowed dynamic `<html>` tokens, and aligned `[data-theme-mode="dark"]` / `[data-theme-mode="light"]` selectors.
+- **Emergency Mode Serialization & Read-Only Guards (`FUNC-01`)**: Added `#[serde(rename_all = "camelCase")]` to `EmergencyModeInfo`, disabled mutating controls in Settings, Pomodoro, and HUD during emergency mode while keeping historical viewing functional.
+- **Functional & State Correctness (`FUNC-02`–`FUNC-09`)**: Fixed negative clock skew theme rotation, immediate persistence of M3 appearance controls, Pomodoro persistence & midnight stats rollover, Pomodoro short-sprint rounding (`<= 20m` sprints cap at `0.25h`), `exportCSV` error handling, multi-monitor overlay placement, minimized window restoration via `tray::restore_main_window`, `isWindowFocused && !document.hidden` idle check, DST-safe noon range math, HUD ack correlation by `timerId`, and `parseTicketNum` Dual 12/12 strict character validation.
+- **Code Hygiene & CI Gates (`MAINT-01`, `MAINT-02`)**: Routed frontend IPC through `src/api.js`, removed dead code/CSS and unused `src-tauri/nsis/webview2-check.nsh`, fixed Clippy warnings, and expanded `.icm/scripts/run_tests.ps1` to enforce JS tests, Rust tests, `cargo clippy --all-targets -- -D warnings`, and `cargo audit --deny unsound`.
+
+---
+
 ## [2.0.5] - 2026-08-24
 
 ### Security and Stability

@@ -35,7 +35,7 @@
         "width": 64,
         "height": 64,
         "minWidth": 64,
-        "minHeight": 64,
+        "minHeight": 56,
         "resizable": false,
         "visible": false,
         "decorations": false,
