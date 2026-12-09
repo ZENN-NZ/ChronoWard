@@ -19,6 +19,9 @@ import {
   switchPomodoroPhase,
   advancePomodoroPhase,
   updatePomodoroConfig,
+  getRowTimerElapsedSecs,
+  selectOverlayTimerSnapshot,
+  pruneOrphanedRowTimers,
 } from '../src/timers.js';
 
 test('calculateRoundedHours rounds up to nearest increment', () => {
@@ -207,4 +210,65 @@ test('FUNC-03 & FUNC-04: Pomodoro persistence hydration, midnight stats reset, a
   assert.equal(calculatePomodoroLogHours(25 * 60, 0.5), 0.5);
   // Deep Work 50m logs 1.0h under 0.5h increment
   assert.equal(calculatePomodoroLogHours(50 * 60, 0.5), 1.0);
+});
+
+test('Overlay timer snapshot ignores stale/off-sheet row timers and converts elapsed ms accurately', () => {
+  const now = 20_000_000_000;
+  const idlePomo = createPomodoroState(POMODORO_PRESETS.sprint, '2026-12-10');
+
+  // Stale running row timer from 133 days ago not in activeRowTimerIds must NOT activate pill
+  const timers = {
+    'stale-old-row': { elapsed: 0, running: true, startedAt: now - 3200 * 3600 * 1000 },
+  };
+  const idleSnap = selectOverlayTimerSnapshot({
+    pomodoroState: idlePomo,
+    timers,
+    activeRowTimerIds: new Set(['today-row-1']),
+    now,
+  });
+  assert.equal(idleSnap.active, false);
+  assert.equal(idleSnap.mode, 'idle');
+
+  // Active row timer on today's sheet: elapsed is stored in ms (65_000ms) + 10_000ms running = 75s -> 01:15
+  timers['today-row-1'] = { elapsed: 65_000, running: true, startedAt: now - 10_000 };
+  assert.equal(getRowTimerElapsedSecs(timers['today-row-1'], now), 75);
+  const rowSnap = selectOverlayTimerSnapshot({
+    pomodoroState: idlePomo,
+    timers,
+    activeRowTimerIds: new Set(['today-row-1']),
+    now,
+  });
+  assert.equal(rowSnap.active, true);
+  assert.equal(rowSnap.running, true);
+  assert.equal(rowSnap.mode, 'timer');
+  assert.equal(rowSnap.label, 'TIMER');
+  assert.equal(rowSnap.timeStr, '01:15');
+
+  // Running Pomodoro takes priority over running row timer
+  startPausePomodoro(idlePomo, now - 5_000);
+  const pomoSnap = selectOverlayTimerSnapshot({
+    pomodoroState: idlePomo,
+    timers,
+    activeRowTimerIds: new Set(['today-row-1']),
+    now,
+  });
+  assert.equal(pomoSnap.active, true);
+  assert.equal(pomoSnap.running, true);
+  assert.equal(pomoSnap.mode, 'pomodoro-work');
+  assert.equal(pomoSnap.label, 'FOCUS');
+  assert.equal(pomoSnap.timeStr, '14:55');
+
+  // Prune orphaned row timers removes deleted rows while keeping saved sheet rows and __pomodoro
+  const mixedTimers = {
+    __pomodoro: { phase: 'work' },
+    'stale-deleted-row': { elapsed: 5000, running: true, startedAt: now - 1000 },
+    'today-row-1': { elapsed: 65_000, running: false, startedAt: null },
+  };
+  const removed = pruneOrphanedRowTimers(mixedTimers, {
+    '2026-12-10': [{ timerId: 'today-row-1', task: 'Work', hours: 0 }],
+  });
+  assert.equal(removed, 1);
+  assert.ok(mixedTimers.__pomodoro);
+  assert.ok(mixedTimers['today-row-1']);
+  assert.equal(mixedTimers['stale-deleted-row'], undefined);
 });

@@ -73,6 +73,15 @@ async function init() {
   store.timers = loadedTimers || {};
   timers = store.timers;
 
+  // Prune orphaned row timers whose rows no longer exist in any saved sheet
+  if (!store.isEmergencyMode && sheetsResult.ok !== false) {
+    const prunedCount = timersModule.pruneOrphanedRowTimers(timers, sheets);
+    if (prunedCount > 0) {
+      store.timers = timers;
+      api.saveTimers(timers).catch(err => console.error('save_timers (prune) failed:', err));
+    }
+  }
+
   currentDate = getTodayString();
   store.currentDate = currentDate;
   document.getElementById('selectedDate').value = currentDate;
@@ -1380,76 +1389,26 @@ function duplicateRow(timerId) {
 // ---- Live Desktop Overlay Timer Sync (DOC-01 Option A) ----
 let lastOverlayTimerKey = '';
 
-function formatElapsedForOverlay(secs) {
-  const safe = Math.max(0, Math.floor(Number(secs) || 0));
-  const h = Math.floor(safe / 3600);
-  const m = Math.floor((safe % 3600) / 60);
-  const s = safe % 60;
-  const pad = n => String(n).padStart(2, '0');
-  return h > 0 ? `${pad(h)}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+function getActiveRowTimerIds() {
+  const ids = new Set();
+  document.querySelectorAll('#timesheetBody tr[data-timer-id]').forEach(tr => {
+    if (tr.dataset.timerId) ids.add(tr.dataset.timerId);
+  });
+  const todayRows = sheets[getTodayString()];
+  if (Array.isArray(todayRows)) {
+    todayRows.forEach(r => {
+      if (r && r.timerId) ids.add(r.timerId);
+    });
+  }
+  return ids;
 }
 
 function buildOverlayTimerSnapshot() {
-  // 1. Running Pomodoro takes top priority
-  if (pomodoroState && pomodoroState.running) {
-    const remaining = timersModule.getPomodoroRemainingSecs(pomodoroState);
-    const modeMap = {
-      work: { mode: 'pomodoro-work', label: 'FOCUS' },
-      shortBreak: { mode: 'pomodoro-short', label: 'SHORT BREAK' },
-      longBreak: { mode: 'pomodoro-long', label: 'LONG BREAK' },
-    };
-    const meta = modeMap[pomodoroState.phase] || modeMap.work;
-    return {
-      active: true,
-      running: true,
-      mode: meta.mode,
-      label: meta.label,
-      timeStr: timersModule.formatPomodoroTime(remaining),
-    };
-  }
-
-  // 2. Active running row timer
-  const entries = Object.entries(timers || {});
-  for (const [id, t] of entries) {
-    if (id === '__pomodoro' || !t || !t.running) continue;
-    const elapsed = (t.elapsed || 0) + Math.floor((Date.now() - (t.startedAt || Date.now())) / 1000);
-    return {
-      active: true,
-      running: true,
-      mode: 'timer',
-      label: 'TIMER',
-      timeStr: formatElapsedForOverlay(elapsed),
-    };
-  }
-
-  // 3. Paused Pomodoro mid-session
-  if (pomodoroState) {
-    const remaining = timersModule.getPomodoroRemainingSecs(pomodoroState);
-    if (remaining > 0 && remaining < pomodoroState.durationSecs) {
-      const modeMap = {
-        work: { mode: 'pomodoro-work', label: 'PAUSED' },
-        shortBreak: { mode: 'pomodoro-short', label: 'BREAK PAUSED' },
-        longBreak: { mode: 'pomodoro-long', label: 'BREAK PAUSED' },
-      };
-      const meta = modeMap[pomodoroState.phase] || modeMap.work;
-      return {
-        active: true,
-        running: false,
-        mode: meta.mode,
-        label: meta.label,
-        timeStr: timersModule.formatPomodoroTime(remaining),
-      };
-    }
-  }
-
-  // 4. Idle — collapse overlay back to 36×36 dock icon
-  return {
-    active: false,
-    running: false,
-    mode: 'idle',
-    label: '',
-    timeStr: '',
-  };
+  return timersModule.selectOverlayTimerSnapshot({
+    pomodoroState,
+    timers,
+    activeRowTimerIds: getActiveRowTimerIds(),
+  });
 }
 
 function syncOverlayTimerState() {

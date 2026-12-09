@@ -119,9 +119,17 @@ export function stopTimer(timerId, silent, store, callbacks = {}) {
 }
 
 export function restoreTimers(store, updateCleanSlateView) {
-  const timers = store.timers;
+  const timers = store.timers || {};
+  // Clear intervals for any row timers no longer rendered on the active sheet
+  Object.keys(activeTimerIntervals).forEach(timerId => {
+    if (!document.getElementById(`timer-display-${timerId}`)) {
+      clearTimerInterval(timerId);
+    }
+  });
   Object.entries(timers).forEach(([timerId, t]) => {
     if (timerId === '__pomodoro' || !t || typeof t !== 'object') return;
+    // Only bind intervals/UI for rows actually rendered in the current sheet
+    if (!document.getElementById(`timer-display-${timerId}`)) return;
     if (t.running) {
       if (!activeTimerIntervals[timerId]) {
         activeTimerIntervals[timerId] = setInterval(() => updateTimerDisplay(timerId, store, updateCleanSlateView), 1000);
@@ -135,6 +143,111 @@ export function restoreTimers(store, updateCleanSlateView) {
       if (stopBtn) stopBtn.classList.remove('hidden');
     }
   });
+}
+
+export function getRowTimerElapsedSecs(timer, now = Date.now()) {
+  if (!timer || typeof timer !== 'object') return 0;
+  let elapsedMs = Number(timer.elapsed) || 0;
+  if (timer.running && typeof timer.startedAt === 'number') {
+    elapsedMs += Math.max(0, now - timer.startedAt);
+  }
+  return Math.max(0, Math.floor(elapsedMs / 1000));
+}
+
+export function formatElapsedForOverlay(secs) {
+  const safe = Math.max(0, Math.floor(Number(secs) || 0));
+  const h = Math.floor(safe / 3600);
+  const m = Math.floor((safe % 3600) / 60);
+  const s = safe % 60;
+  const pad = n => String(n).padStart(2, '0');
+  return h > 0 ? `${pad(h)}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+}
+
+export function pruneOrphanedRowTimers(timers, sheets) {
+  if (!timers || typeof timers !== 'object') return 0;
+  const knownIds = new Set();
+  if (sheets && typeof sheets === 'object') {
+    Object.values(sheets).forEach(rows => {
+      if (!Array.isArray(rows)) return;
+      rows.forEach(r => {
+        if (r && r.timerId) knownIds.add(r.timerId);
+      });
+    });
+  }
+  let removed = 0;
+  Object.keys(timers).forEach(id => {
+    if (id === '__pomodoro') return;
+    if (!knownIds.has(id)) {
+      delete timers[id];
+      removed++;
+    }
+  });
+  return removed;
+}
+
+export function selectOverlayTimerSnapshot({ pomodoroState, timers, activeRowTimerIds, now = Date.now() }) {
+  // 1. Running Pomodoro takes top priority
+  if (pomodoroState && pomodoroState.running) {
+    const remaining = getPomodoroRemainingSecs(pomodoroState, now);
+    const modeMap = {
+      work: { mode: 'pomodoro-work', label: 'FOCUS' },
+      shortBreak: { mode: 'pomodoro-short', label: 'SHORT BREAK' },
+      longBreak: { mode: 'pomodoro-long', label: 'LONG BREAK' },
+    };
+    const meta = modeMap[pomodoroState.phase] || modeMap.work;
+    return {
+      active: true,
+      running: true,
+      mode: meta.mode,
+      label: meta.label,
+      timeStr: formatPomodoroTime(remaining),
+    };
+  }
+
+  // 2. Active running row timer belonging to today's or the currently displayed sheet
+  const allowedIds = activeRowTimerIds instanceof Set ? activeRowTimerIds : new Set();
+  const entries = Object.entries(timers || {});
+  for (const [id, t] of entries) {
+    if (id === '__pomodoro' || !t || !t.running) continue;
+    if (!allowedIds.has(id)) continue;
+    const elapsedSecs = getRowTimerElapsedSecs(t, now);
+    return {
+      active: true,
+      running: true,
+      mode: 'timer',
+      label: 'TIMER',
+      timeStr: formatElapsedForOverlay(elapsedSecs),
+    };
+  }
+
+  // 3. Paused Pomodoro mid-session
+  if (pomodoroState) {
+    const remaining = getPomodoroRemainingSecs(pomodoroState, now);
+    if (remaining > 0 && remaining < pomodoroState.durationSecs) {
+      const modeMap = {
+        work: { mode: 'pomodoro-work', label: 'PAUSED' },
+        shortBreak: { mode: 'pomodoro-short', label: 'BREAK PAUSED' },
+        longBreak: { mode: 'pomodoro-long', label: 'BREAK PAUSED' },
+      };
+      const meta = modeMap[pomodoroState.phase] || modeMap.work;
+      return {
+        active: true,
+        running: false,
+        mode: meta.mode,
+        label: meta.label,
+        timeStr: formatPomodoroTime(remaining),
+      };
+    }
+  }
+
+  // 4. Idle — collapse overlay back to 36×36 dock icon
+  return {
+    active: false,
+    running: false,
+    mode: 'idle',
+    label: '',
+    timeStr: '',
+  };
 }
 
 // ============================================================================

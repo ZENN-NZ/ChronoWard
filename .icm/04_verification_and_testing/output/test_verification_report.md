@@ -3,14 +3,14 @@
 ## Status: Passed (100% Green — Updated 2026-11-20, Pass 4 Remediation Complete)
 
 All 4 verification gates in `.icm/scripts/run_tests.ps1` pass with exit code `0`:
-1. **Frontend Unit Tests (`npm test`)**: **33/33 passed**
+1. **Frontend Unit Tests (`npm test`)**: **34/34 passed**
 2. **Backend Rust Unit Tests (`cargo test`)**: **35/35 passed**
 3. **Static Analysis (`cargo clippy --all-targets -- -D warnings`)**: **0 warnings**
 4. **Dependency Audit (`cargo audit --deny unsound`)**: **0 denied advisories, 0 yanked crates**
 
 ---
 
-### 1. Frontend Test Suite (`npm test` — 33/33 Passed)
+### 1. Frontend Test Suite (`npm test` — 34/34 Passed)
 
 #### `tests/m3-color.test.js` (13 tests)
 - `hexToHct and hctToHex round-trip and tone boundaries`: **PASSED**
@@ -27,7 +27,7 @@ All 4 verification gates in `.icm/scripts/run_tests.ps1` pass with exit code `0`
 - `UI-06: WCAG AA contrast (>= 4.5:1) across all 10 themes in both Dark and Light modes including placeholders`: **PASSED**
 - `SEC-07 & UI-03/04/06: Strict CSP (no inline styles/<style>) and reduced-motion/color-scheme guards`: **PASSED**
 
-#### `tests/timers.test.js` (7 tests)
+#### `tests/timers.test.js` (8 tests)
 - `calculateRoundedHours rounds up to nearest increment`: **PASSED**
 - `createPomodoroState and normalizePomodoroConfig enforce bounds and defaults`: **PASSED**
 - `formatPomodoroTime and calculatePomodoroRingOffset format countdowns and SVG arc accurately` *(draining ring)*: **PASSED**
@@ -35,6 +35,7 @@ All 4 verification gates in `.icm/scripts/run_tests.ps1` pass with exit code `0`
 - `advancePomodoroPhase cycles through Work -> Short Break -> Long Break after N sessions`: **PASSED**
 - `resetPomodoroPhase, switchPomodoroPhase, and updatePomodoroConfig`: **PASSED**
 - `FUNC-03 & FUNC-04: Pomodoro persistence hydration, midnight stats reset, and sprint rounding`: **PASSED**
+- `Overlay timer snapshot ignores stale/off-sheet row timers and converts elapsed ms accurately`: **PASSED**
 
 #### `tests/utils.test.js` (13 tests)
 - `sanitizeCsvCell` suite (5 tests: numeric 0, boolean false, null/undefined, formula injection, double quotes): **PASSED**
