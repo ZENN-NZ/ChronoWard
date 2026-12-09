@@ -1528,9 +1528,12 @@ function persistPomodoroConfigToSettings() {
 function togglePomodoroConfigPanel() {
   const panel = document.getElementById('pomoConfigPanel');
   const btn = document.getElementById('pomoConfigToggleBtn');
+  const card = document.getElementById('pomoCard');
   if (!panel) return;
   const isHidden = panel.classList.toggle('hidden');
   btn?.classList.toggle('active', !isHidden);
+  btn?.setAttribute('aria-expanded', String(!isHidden));
+  card?.classList.toggle('has-config-open', !isHidden);
 }
 
 function applyPomodoroPreset(presetId) {
