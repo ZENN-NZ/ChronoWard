@@ -4,7 +4,7 @@
 
 All 4 verification gates in `.icm/scripts/run_tests.ps1` pass with exit code `0`:
 1. **Frontend Unit Tests (`npm test`)**: **34/34 passed**
-2. **Backend Rust Unit Tests (`cargo test`)**: **35/35 passed**
+2. **Backend Rust Unit Tests (`cargo test`)**: **36/36 passed**
 3. **Static Analysis (`cargo clippy --all-targets -- -D warnings`)**: **0 warnings**
 4. **Dependency Audit (`cargo audit --deny unsound`)**: **0 denied advisories, 0 yanked crates**
 

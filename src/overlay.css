@@ -87,14 +87,14 @@ body[data-position="bottom-left"]  { justify-content: flex-start; align-items: f
 .overlay-timer-pill {
   display: none;
   align-items: center;
-  gap: 8px;
-  min-width: 0;
-  flex: 1;
+  gap: 7px;
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 .overlay-timer-dot {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   background: var(--md-sys-color-outline, #8a8fb2);
   flex-shrink: 0;
@@ -105,16 +105,16 @@ body[data-position="bottom-left"]  { justify-content: flex-start; align-items: f
   flex-direction: column;
   align-items: flex-start;
   justify-content: center;
-  line-height: 1.1;
-  min-width: 0;
+  line-height: 1.08;
+  white-space: nowrap;
 }
 
 .overlay-timer-time {
   font-family: 'DM Mono', monospace;
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.03em;
   color: var(--md-sys-color-on-surface, #dee1fc);
 }
 
@@ -122,13 +122,10 @@ body[data-position="bottom-left"]  { justify-content: flex-start; align-items: f
   font-family: 'DM Mono', monospace;
   font-size: 9px;
   font-weight: 600;
-  letter-spacing: 0.1em;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--md-sys-color-on-surface-variant, #c0c4ea);
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 112px;
 }
 
 /* Warning glow on idle dock icon */
@@ -136,23 +133,28 @@ body.warning-active:not(.timer-active) #btn {
   box-shadow: 0 0 0 2px var(--md-sys-color-tertiary, #ffb4a4);
 }
 
-/* Live Active-Timer Glassmorphic Pill (DOC-01 Option A) */
+/* Live Active-Timer Glassmorphic Pill (DOC-01 Option A — content-hugging dynamic width) */
+body.timer-active {
+  padding: 2px 3px;
+}
+
 body.timer-active #btn {
-  width: 192px;
-  height: 52px;
-  padding: 0 14px 0 8px;
-  gap: 8px;
+  width: fit-content;
+  min-width: 0;
+  height: 44px;
+  padding: 0 13px 0 6px;
+  gap: 7px;
   justify-content: flex-start;
   border-radius: 9999px;
   background: var(--md-sys-color-surface-container-high, rgba(33, 34, 48, 0.95));
   border-color: var(--md-sys-color-primary, #b9c3ff);
-  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35);
 }
 
 body.timer-active #btn img {
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
+  width: 30px;
+  height: 30px;
+  border-radius: 9999px;
 }
 
 body.timer-active .overlay-timer-pill {
