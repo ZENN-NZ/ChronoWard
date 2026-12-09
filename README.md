@@ -24,33 +24,33 @@ Most time trackers are built like strict bosses. They demand your constant atten
 ## ✨ Features You'll Love
 
 ### ⚡ 1. Super-Fast Quick Capture HUD (`Ctrl+Shift+Space`)
-Logging time shouldn't interrupt your focus. Press **`Ctrl+Shift+Space`** anywhere on your computer to open a lightweight pop-up search bar. Type what you're working on, hit `Enter`, and get back to your flow in less than 2 seconds.
+Logging time shouldn't interrupt your focus. Press **`Ctrl+Shift+Space`** anywhere on your computer to open a lightweight M3 glassmorphic quick-log bar. Type what you're working on, optionally add a category or ticket number, hit `Enter`, and get back to your flow in less than 2 seconds.
 
 ### 🍅 2. Pomodoro Focus Mode (Zero Distractions)
-Looking at a long table of 20 tasks can cause instant overwhelm and brain freeze. Click **`🍅 Pomodoro`** mode to hide all background clutter and focus on just one active task card at a time.
+Looking at a long table of 20 tasks can cause instant overwhelm and brain freeze. Click **`🍅 Pomodoro`** mode to hide all background clutter and focus on one active task card at a time — complete with presets (`Classic 25/5/15`, `Deep Work 50/10/25`, `ADHD Sprint 15/3/10`), customizable work/break intervals, cycle tracking, Web Audio chimes, automatic sheet logging, and full keyboard controls (`Space`, `R`, `S`, `Esc`).
 
 ### ⭕ 3. Visual Time Ring (See Time Pass)
-Clocks and ticking numbers can feel abstract or stressful. ChronoWard features a smooth **Visual Time Ring** around active timers. As time moves forward, the ring gently shrinks so you can visually sense time passing at a glance.
+Clocks and ticking numbers can feel abstract or stressful. ChronoWard features a smooth **Visual Time Ring** around Pomodoro timers. As time moves forward, the ring gently drains/shrinks so you can visually sense time passing at a glance.
 
 ### 📅 4. Date Range Timesheet Explorer
-Want to see where your time went over the past week or month? The interactive Date Range Explorer lets you review your work with flexible `From` and `To` date pickers, quick presets (`This Week`, `This Month`), summary stats, and easy day-by-day navigation.
+Want to see where your time went over the past week or month? The interactive **View Timesheets** explorer (`Ctrl+2`) lets you review your work with flexible `From` and `To` date pickers, quick presets (`This Week`, `This Month`), summary stats (including Rest & Recharge days), one-click task copy, and direct day editing (`Edit Date ↵`).
 
-### 📌 5. Desktop Overlay & Smart Sizing
-Keep your active timer visible while working in other apps! ChronoWard includes a freestanding desktop overlay widget that stays on screen, supports customizable positions (Top Right, Bottom Left, etc.), and automatically shrinks after 5 seconds of inactivity so it never gets in your way.
+### 📌 5. Live Desktop Overlay & Smart Sizing
+Keep your active timer visible while working in other apps! When ChronoWard is minimized to the tray, its freestanding desktop overlay expands into a compact M3 glassmorphic **live timer pill** showing your active Pomodoro or row timer countdown, and smoothly collapses back into a compact `36×36` quick-restore dock icon after 5 seconds when idle. Supports 6 customizable screen positions with automatic multi-monitor and taskbar clearance.
 
-### 🎨 6. Weekly Fresh Themes (No Visual Burnout)
-Staring at the exact same screen every single day leads to app fatigue. ChronoWard automatically rotates its visual color theme every **7 days**, keeping your workspace feeling fresh, novel, and fun to use.
+### 🎨 6. Material Design 3 Dynamic Themes & Weekly Auto-Rotation
+Staring at the exact same screen every single day leads to app fatigue. ChronoWard ships with a zero-dependency **Material Design 3** tonal color engine featuring 10 curated palettes (including OLED Void and Light Mode), full Dark / Light / Auto scheme switching, a **Custom M3 Seed Color** picker, WCAG AA contrast across every theme, and optional **7-day automatic theme rotation**.
 
 ### 💬 7. Friendly Reminders & Zero Guilt
-No loud alarms, scary red failure markers, or broken streak penalties. Missing days are simply framed as **Rest & Recharge** periods. Notifications are calm and encouraging so you stay in control of your day.
+No loud alarms, scary red failure markers, or broken streak penalties. Unlogged days are gently framed as **Rest & Recharge** periods, deleted rows support 5-second **Undo** snackbars, and notifications stay calm and encouraging so you remain in control of your day.
 
 ---
 
 ## 🔒 100% Private, Secure & Local-First
 
 - **Stays on Your Workstation**: Your data never leaves your computer. No user accounts, sign-ups, or cloud servers required.
-- **Bank-Grade Encryption**: Protects your log files automatically on disk using AES-256-GCM encryption backed by your computer's native system keychain (Windows DPAPI, macOS Keychain, or Linux libsecret).
-- **Command-Level Protection**: Automatically guards against unauthorized data tampering or downgrade attempts.
+- **Bank-Grade Encryption**: Protects `sheets.json`, `timers.json`, and `settings.json` on disk using AES-256-GCM encryption (`OsRng` 96-bit nonces) backed by your computer's native system keychain (Windows DPAPI, macOS Keychain, or Linux `libsecret`).
+- **Strict Isolation & Hardening**: Enforces strict `script-src 'self'; style-src 'self'; connect-src 'none'` CSP, least-privilege per-window Tauri capabilities, window-label IPC ACLs, command-level downgrade protection, atomic disk writes, and CSV formula injection neutralization.
 - **Zero Ads, Telemetry, or Tracking**: Fully functional offline without an internet connection.
 
 ---
@@ -60,16 +60,17 @@ No loud alarms, scary red failure markers, or broken streak penalties. Missing d
 | Shortcut | What It Does |
 | :--- | :--- |
 | `Ctrl+Shift+Space` | Pop open the Quick Capture HUD from anywhere on your computer |
-| `Ctrl+N` | Add a new task line |
-| `Ctrl+1` / `Ctrl+2` / `Ctrl+3` | Switch between **Sheet View**, **Import View**, and **Settings** |
-| `Ctrl+Shift+D` | Toggle Detailed Mode (Ticket # & Notes) |
-| `Ctrl+Shift+P` | Toggle Project Mode |
-| `Ctrl+S` | Save your timesheet instantly |
+| `Ctrl+N` | Add a new task row |
+| `Ctrl+1` / `Ctrl+2` / `Ctrl+3` | Switch between **Sheet**, **View Timesheets**, and **Settings** |
+| `Ctrl+Shift+D` | Toggle Detailed Mode (Ticket # & Description) |
+| `Ctrl+Shift+P` | Toggle Project Mode (Row Timers) |
+| `Ctrl+S` | Save your timesheet to disk |
 | `Ctrl+E` | Export your timesheet to a clean CSV spreadsheet |
 | `Alt+Left` / `Alt+Right` | Navigate back or forward a day in your calendar |
 | `Alt+T` | Jump back to Today |
+| `Space` / `R` / `S` *(Pomodoro)* | Start/Pause, Reset phase, or Skip to next Pomodoro phase |
 | `?` | Show interactive keyboard shortcuts guide |
-| `Escape` | Close any open window or pop-up modal |
+| `Escape` | Close open modal / exit Pomodoro Focus Mode / close HUD |
 
 ---
 
@@ -85,11 +86,17 @@ npm install
 npm run tauri dev
 ```
 
+### Verification Suite
+```powershell
+pwsh -File .icm/scripts/run_tests.ps1
+```
+Runs frontend unit tests (`npm test`), Rust unit tests (`cargo test`), Clippy (`-D warnings`), and Cargo Audit (`--deny unsound`).
+
 ### Production Build
 ```bash
 npm run tauri build
 ```
-Generates native desktop installers for Windows (`.exe` / `.msi`), macOS (`.dmg`), and Linux (`.AppImage` / `.deb`).
+Generates native Windows installers (`.exe` / `.msi`). *(Note: Windows is the primary supported distribution target. Linux distribution is currently held pending upstream Tauri `glib 0.20` resolution for `RUSTSEC-2024-0429`; see [SECURITY.md](SECURITY.md).)*
 
 ---
 

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme-mode="dark" data-theme-material="midnight-velvet">
 
 <head>
   <meta charset="UTF-8" />
@@ -26,7 +26,7 @@
     <!-- Sidebar -->
     <aside class="sidebar">
       <div class="sidebar-brand">
-        <span class="brand-icon"><img src="icon.png" alt="ChronoWard" style="width:20px;height:20px;object-fit:contain;vertical-align:middle;" /></span>
+        <span class="brand-icon"><img src="icon.png" alt="ChronoWard" class="brand-logo" /></span>
         <span class="brand-text"> ChronoWard</span>
       </div>
 
@@ -48,17 +48,17 @@
           <div class="sidebar-switch-row">
             <span class="switch-label">Project Mode</span>
             <label class="toggle-switch">
-              <input type="checkbox" id="projectModeToggle" />
+              <input type="checkbox" id="projectModeToggle" aria-label="Toggle Project Mode" />
               <span class="toggle-track">
                 <span class="toggle-thumb"></span>
               </span>
             </label>
           </div>
 
-          <div class="sidebar-switch-row" id="detailedModeSidebarToggle" style="display:none;">
+          <div class="sidebar-switch-row" id="detailedModeSidebarToggle">
             <span class="switch-label">Detailed Mode</span>
             <label class="toggle-switch">
-              <input type="checkbox" id="detailedModeToggle" />
+              <input type="checkbox" id="detailedModeToggle" aria-label="Toggle Detailed Mode" />
               <span class="toggle-track">
                 <span class="toggle-thumb"></span>
               </span>
@@ -82,9 +82,10 @@
         
         <div class="view-header">
           <div class="header-left">
-            <h1 class="view-title">Today's Log</h1>
+            <h1 class="view-title" id="timesheetViewTitle">Today's Log</h1>
             <div class="date-picker-wrap">
-              <input type="date" id="selectedDate" class="date-input" />
+              <input type="date" id="selectedDate" class="date-input" aria-label="Select timesheet date" />
+              <button type="button" id="jumpTodayBtn" class="btn-secondary jump-today-btn hidden" title="Jump to Today (Alt+T)">Today</button>
             </div>
           </div>
           
@@ -109,22 +110,91 @@
           </div>
         </div>
 
-        <!-- Clean Slate Isolation View Container -->
+        <!-- Clean Slate Isolation View Container (Full Pomodoro Timer) -->
         <div id="cleanSlateContainer" class="clean-slate-container hidden">
-          <div class="clean-slate-card">
+          <div class="clean-slate-card" id="pomoCard" data-pomo-phase="work">
             <div class="clean-slate-header">
-              <span class="clean-slate-tag">POMODORO FOCUS MODE</span>
-              <button class="btn-secondary" id="exitCleanSlateBtn" style="padding: 4px 10px; font-size: 12px;">Exit Pomodoro ✕</button>
+              <div class="pomo-header-left">
+                <span class="clean-slate-tag" id="cleanSlatePhaseTag">🍅 POMODORO FOCUS</span>
+                <span class="pomo-cycle-badge" id="pomoCycleBadge">Session 1 of 4</span>
+              </div>
+              <div class="pomo-header-actions">
+                <button type="button" class="btn-secondary pomo-header-btn" id="pomoConfigToggleBtn" aria-expanded="false" aria-controls="pomoConfigPanel" title="Configure Pomodoro Durations & Automation">⚙ Setup</button>
+                <button class="btn-secondary pomo-header-btn" id="exitCleanSlateBtn">Exit ✕</button>
+              </div>
+            </div>
+
+            <!-- M3 Phase Segmented Switcher -->
+            <div class="pomo-phase-tabs" role="tablist" aria-label="Pomodoro Timer Phase">
+              <button class="pomo-phase-tab active" id="pomoPhaseWorkBtn" data-pomo-phase="work" role="tab" aria-selected="true">
+                <span>🍅 Focus</span>
+                <span class="pomo-tab-mins" id="pomoTabWorkMins">25m</span>
+              </button>
+              <button class="pomo-phase-tab" id="pomoPhaseShortBreakBtn" data-pomo-phase="shortBreak" role="tab" aria-selected="false">
+                <span>☕ Short Break</span>
+                <span class="pomo-tab-mins" id="pomoTabShortMins">5m</span>
+              </button>
+              <button class="pomo-phase-tab" id="pomoPhaseLongBreakBtn" data-pomo-phase="longBreak" role="tab" aria-selected="false">
+                <span>🌿 Long Break</span>
+                <span class="pomo-tab-mins" id="pomoTabLongMins">15m</span>
+              </button>
+            </div>
+
+            <!-- Collapsible Pomodoro Configuration Drawer -->
+            <div class="pomo-config-panel hidden" id="pomoConfigPanel">
+              <div class="pomo-preset-row">
+                <span class="pomo-config-label">Presets:</span>
+                <button type="button" class="pomo-preset-chip" data-pomo-preset="classic">Classic 25/5/15</button>
+                <button type="button" class="pomo-preset-chip" data-pomo-preset="deep">Deep Work 50/10/25</button>
+                <button type="button" class="pomo-preset-chip" data-pomo-preset="sprint">ADHD Sprint 15/3/10</button>
+              </div>
+              <div class="pomo-config-grid">
+                <label class="pomo-config-field">
+                  <span>Focus (min)</span>
+                  <input type="number" id="pomoWorkMinsInput" class="setting-input pomo-num-input" min="1" max="180" value="25" />
+                </label>
+                <label class="pomo-config-field">
+                  <span>Short Break</span>
+                  <input type="number" id="pomoShortBreakMinsInput" class="setting-input pomo-num-input" min="1" max="60" value="5" />
+                </label>
+                <label class="pomo-config-field">
+                  <span>Long Break</span>
+                  <input type="number" id="pomoLongBreakMinsInput" class="setting-input pomo-num-input" min="1" max="90" value="15" />
+                </label>
+                <label class="pomo-config-field">
+                  <span>Long Break Every</span>
+                  <input type="number" id="pomoCyclesInput" class="setting-input pomo-num-input" min="1" max="12" value="4" />
+                </label>
+              </div>
+              <div class="pomo-config-toggles">
+                <label class="pomo-toggle-chip">
+                  <input type="checkbox" id="pomoAutoStartBreaks" />
+                  <span>Auto-start Breaks</span>
+                </label>
+                <label class="pomo-toggle-chip">
+                  <input type="checkbox" id="pomoAutoStartWork" />
+                  <span>Auto-start Focus</span>
+                </label>
+                <label class="pomo-toggle-chip">
+                  <input type="checkbox" id="pomoAutoLogWork" checked />
+                  <span>Auto-log to Sheet</span>
+                </label>
+                <label class="pomo-toggle-chip">
+                  <input type="checkbox" id="pomoSoundEnabled" checked />
+                  <span>🔔 Sound Chime</span>
+                </label>
+              </div>
             </div>
 
             <div class="clean-slate-body">
               <!-- Task Selection & Custom Input -->
-              <div class="clean-slate-selector-wrap" style="width: 100%; display: flex; flex-direction: column; gap: 8px;">
-                <div style="display: flex; gap: 8px; align-items: center;">
-                  <select id="cleanSlateTaskSelect" class="setting-select" style="flex: 1; padding: 6px 10px; font-size: 12px;">
+              <div class="clean-slate-selector-wrap">
+                <div class="clean-slate-select-row">
+                  <select id="cleanSlateTaskSelect" class="setting-select clean-slate-task-select" aria-label="Select task to focus on">
                     <option value="new">+ Focus on New Unentered Work</option>
                   </select>
-                  <select id="cleanSlateProjectSelect" class="setting-select" style="width: 130px; padding: 6px 10px; font-size: 12px;">
+                  <select id="cleanSlateProjectSelect" class="setting-select clean-slate-project-select" aria-label="Focus task category">
+                    <option value="">No Category</option>
                     <option value="General">General</option>
                     <option value="Development">Development</option>
                     <option value="Research">Research</option>
@@ -132,26 +202,41 @@
                     <option value="Admin">Admin</option>
                   </select>
                 </div>
-                <input type="text" id="cleanSlateCustomInput" class="clean-slate-input" placeholder="What are you focusing on right now?..." />
+                <input type="text" id="cleanSlateCustomInput" class="clean-slate-input" placeholder="What are you focusing on right now?..." aria-label="Focus task title" />
               </div>
 
-              <!-- Spatial ring timer -->
-              <div class="spatial-ring-wrap" id="cleanSlateRingWrap" title="Click to Start/Pause Focus Timer" style="cursor: pointer; margin: 12px 0;">
-                <svg class="spatial-ring" viewBox="0 0 120 120">
+              <!-- Spatial countdown ring timer -->
+              <div class="spatial-ring-wrap" id="cleanSlateRingWrap" role="button" tabindex="0" aria-label="Start or pause Pomodoro timer" title="Click or press Space to Start/Pause Pomodoro Timer">
+                <svg class="spatial-ring" viewBox="0 0 120 120" aria-hidden="true">
                   <circle class="ring-bg" cx="60" cy="60" r="52" />
                   <circle class="ring-progress" id="spatialRingProgress" cx="60" cy="60" r="52" />
                 </svg>
-                <div class="ring-timer-text" id="cleanSlateTimerText">00:00:00</div>
+                <div class="ring-center-content">
+                  <div class="ring-timer-text" id="cleanSlateTimerText">25:00</div>
+                  <div class="ring-phase-sublabel" id="pomoPhaseSublabel">READY TO FOCUS</div>
+                </div>
               </div>
 
-              <div class="clean-slate-action-row" style="display: flex; gap: 12px;">
-                <button class="btn-primary" id="cleanSlateStartPauseBtn">▶ Start Focus</button>
-                <button class="btn-secondary" id="cleanSlateLogBtn">✓ Log to Sheet</button>
+              <!-- Visual Cycle Dots -->
+              <div class="pomo-session-dots" id="pomoSessionDots" aria-label="Pomodoro cycle progress"></div>
+
+              <!-- Full Transport & Sheet Logging Controls -->
+              <div class="clean-slate-action-row">
+                <button class="btn-secondary pomo-ctrl-btn" id="pomoResetBtn" title="Reset Current Phase (R)">↺ Reset</button>
+                <button class="btn-primary pomo-main-btn" id="cleanSlateStartPauseBtn">▶ Start Focus</button>
+                <button class="btn-secondary pomo-ctrl-btn" id="pomoSkipBtn" title="Skip to Next Phase (S)">⏭ Skip</button>
+                <button class="btn-secondary pomo-ctrl-btn" id="cleanSlateLogBtn" title="Log Focus Time to Sheet">✓ Log to Sheet</button>
               </div>
             </div>
 
             <div class="clean-slate-footer">
-              <span style="font-size: 12px; color: var(--text-3);">Single-Task Isolation Layer • Zero Distraction</span>
+              <div class="pomo-stats-bar">
+                <span class="pomo-stat-item">Completed today: <strong id="pomoCompletedCount">0</strong> 🍅</span>
+                <span class="pomo-stat-sep">•</span>
+                <span class="pomo-stat-item">Focused: <strong id="pomoTotalFocusTime">0m</strong></span>
+                <span class="pomo-stat-sep">•</span>
+                <span class="pomo-stat-item" id="pomoNextPhaseLabel">Next: 5m Short Break</span>
+              </div>
             </div>
           </div>
         </div>
@@ -163,7 +248,7 @@
               <tr>
                 <th class="col-select">
                   <div class="select-all-wrap">
-                    <input type="checkbox" id="selectAllCheck" class="row-checkbox" />
+                    <input type="checkbox" id="selectAllCheck" class="row-checkbox" aria-label="Select all rows" />
                   </div>
                 </th>
                 <th class="col-task">Task</th>
@@ -220,21 +305,21 @@
             <h1 class="view-title">View Timesheets</h1>
           </div>
 
-          <div class="header-right" style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
-            <label style="font-size: 12px; color: var(--text-2); display: flex; align-items: center; gap: 4px;">
+          <div class="header-right range-controls">
+            <label class="range-date-label" for="rangeFromDate">
               From:
-              <input type="date" id="rangeFromDate" class="date-input" style="padding: 4px 8px;" />
+              <input type="date" id="rangeFromDate" class="date-input range-date-input" />
             </label>
-            <label style="font-size: 12px; color: var(--text-2); display: flex; align-items: center; gap: 4px;">
+            <label class="range-date-label" for="rangeToDate">
               To:
-              <input type="date" id="rangeToDate" class="date-input" style="padding: 4px 8px;" />
+              <input type="date" id="rangeToDate" class="date-input range-date-input" />
             </label>
-            <button class="btn-secondary" id="rangeThisWeekBtn" style="padding: 4px 10px; font-size: 12px;">This Week</button>
-            <button class="btn-secondary" id="rangeThisMonthBtn" style="padding: 4px 10px; font-size: 12px;">This Month</button>
+            <button type="button" class="btn-secondary range-preset-btn" id="rangeThisWeekBtn">This Week</button>
+            <button type="button" class="btn-secondary range-preset-btn" id="rangeThisMonthBtn">This Month</button>
           </div>
         </div>
 
-        <div id="rangeResultsContainer" class="imported-files-container" style="padding: 20px; overflow-y: auto; flex: 1;">
+        <div id="rangeResultsContainer" class="imported-files-container range-results-container">
           <div class="empty-state">
             <span class="empty-icon">🗓️</span>
             <p>Select a date range to view timesheets</p>
@@ -250,7 +335,7 @@
           </div>
 
           <div class="header-right">
-            <button class="btn-primary" id="saveSettingsBtn">Save Settings</button>
+            <button type="button" class="btn-primary" id="saveSettingsBtn">Save Settings</button>
           </div>
 
         </div>
@@ -258,14 +343,40 @@
         <div class="settings-grid">
           <div class="settings-card">
             <h3 class="settings-card-title">Appearance</h3>
-            <div class="setting-row">
-              <label class="setting-label">Theme</label>
-              <div class="theme-grid" id="themeGrid">
+            <div class="setting-row setting-row-stack">
+              <span class="setting-label" id="themeGridLabel">Theme</span>
+              <div class="theme-grid" id="themeGrid" role="radiogroup" aria-labelledby="themeGridLabel">
                 <!-- themes rendered by JS -->
               </div>
             </div>
-            <div class="setting-row" style="margin-top: 16px;">
-              <label class="setting-label">Overlay Position</label>
+            <div class="setting-row setting-row-spaced">
+              <div>
+                <label class="setting-label" for="settingSchemeMode">Color Scheme Mode</label>
+                <p class="settings-help">Tonal mode variant for Material Design 3 palettes.</p>
+              </div>
+              <select class="setting-select" id="settingSchemeMode">
+                <option value="auto">Auto (Theme Default)</option>
+                <option value="dark">Dark Tonal Scheme</option>
+                <option value="light">Light Tonal Scheme</option>
+              </select>
+            </div>
+            <div class="setting-row setting-row-spaced">
+              <div>
+                <label class="setting-label" for="settingCustomSeedColor">Custom M3 Seed Color</label>
+                <p class="settings-help">Generate an HCT tonal scheme from a custom Material You key color.</p>
+              </div>
+              <div class="custom-seed-controls">
+                <input type="color" id="settingCustomSeedColor" value="#6750a4" class="setting-color-picker" title="Material You Seed Color" aria-label="Custom Material You Seed Color" />
+                <label class="toggle-switch" title="Enable custom seed color">
+                  <input type="checkbox" id="settingCustomSeedToggle" aria-label="Enable custom seed color" />
+                  <span class="toggle-track">
+                    <span class="toggle-thumb"></span>
+                  </span>
+                </label>
+              </div>
+            </div>
+            <div class="setting-row setting-row-spaced">
+              <label class="setting-label" for="settingOverlayPosition">Overlay Position</label>
               <select class="setting-select" id="settingOverlayPosition">
                 <option value="top-right">Top Right (Default)</option>
                 <option value="center-right">Center Right</option>
@@ -275,9 +386,9 @@
                 <option value="bottom-left">Bottom Left</option>
               </select>
             </div>
-            <div class="setting-row" style="margin-top: 16px;">
+            <div class="setting-row setting-row-spaced">
               <div>
-                <label class="setting-label">Auto-Rotate Theme (Habituation Defense)</label>
+                <label class="setting-label" for="settingAutoRotateTheme">Auto-Rotate Theme (Habituation Defense)</label>
                 <p class="settings-help">Shifts visual theme weekly (every 7 days) to defeat workspace blindness.</p>
               </div>
               <label class="toggle-switch">
@@ -292,7 +403,7 @@
           <div class="settings-card">
             <h3 class="settings-card-title">Time & Hours</h3>
             <div class="setting-row">
-              <label class="setting-label">Hour Increment</label>
+              <label class="setting-label" for="settingIncrement">Hour Increment</label>
               <select class="setting-select" id="settingIncrement">
                 <option value="0.25">0.25h (15 min)</option>
                 <option value="0.5" selected>0.5h (30 min)</option>
@@ -301,11 +412,11 @@
             </div>
 
             <div class="setting-row">
-              <label class="setting-label">Minimum Hours Warning</label>
+              <label class="setting-label" for="settingMinHours">Minimum Hours Warning</label>
               <input type="number" class="setting-input" id="settingMinHours" value="7.5" min="0" max="24" step="0.5" />
             </div>
             <div class="setting-row">
-              <label class="setting-label">Warning Trigger Time</label>
+              <label class="setting-label" for="settingWarningTime">Warning Trigger Time</label>
               <input type="time" class="setting-input" id="settingWarningTime" value="16:30" />
             </div>
           </div>
@@ -314,17 +425,17 @@
             <h3 class="settings-card-title">Focus Times</h3>
             <p class="settings-help">At these times, the app comes to the front for 5 seconds to remind you to log hours.</p>
             <div class="setting-row">
-              <label class="setting-label">Focus Time 1</label>
+              <label class="setting-label" for="focusTime1">Focus Time 1</label>
               <input type="time" class="setting-input" id="focusTime1" value="11:00" />
             </div>
 
             <div class="setting-row">
-              <label class="setting-label">Focus Time 2</label>
+              <label class="setting-label" for="focusTime2">Focus Time 2</label>
               <input type="time" class="setting-input" id="focusTime2" value="14:00" />
             </div>
 
             <div class="setting-row">
-              <label class="setting-label">Focus Time 3</label>
+              <label class="setting-label" for="focusTime3">Focus Time 3</label>
               <input type="time" class="setting-input" id="focusTime3" value="16:00" />
             </div>
           </div>
@@ -333,7 +444,7 @@
             <h3 class="settings-card-title">Modes</h3>
             
             <div class="setting-row">
-              <label class="setting-label">Project Mode</label>
+              <label class="setting-label" for="settingProjectMode">Project Mode</label>
               <label class="toggle-switch">
                 <input type="checkbox" id="settingProjectMode" />
                 <span class="toggle-track">
@@ -343,7 +454,7 @@
             </div>
 
             <div class="setting-row">
-              <label class="setting-label">Detailed Mode</label>
+              <label class="setting-label" for="settingDetailedMode">Detailed Mode</label>
               <label class="toggle-switch">
                 <input type="checkbox" id="settingDetailedMode" />
                 <span class="toggle-track">
@@ -353,7 +464,7 @@
             </div>
 
             <div class="setting-row">
-              <label class="setting-label">Open on Startup</label>
+              <label class="setting-label" for="settingAutoStart">Open on Startup</label>
               <label class="toggle-switch">
                 <input type="checkbox" id="settingAutoStart" checked />
                 <span class="toggle-track">
@@ -370,25 +481,25 @@
 
   <script type="module" src="app.js"></script>
 
-  <div id="descModal" class="desc-modal-backdrop hidden">
+  <div id="descModal" class="desc-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="descModalTitle">
     <div class="desc-modal">
       <div class="desc-modal-header">
-        <span class="desc-modal-title">Description</span>
-        <div style="display:flex;gap:8px;">
-          <button class="btn-secondary" id="descCopyBtn">⧉ Copy</button>
-          <button class="btn-secondary" id="descCloseBtn">✕</button>
+        <span class="desc-modal-title" id="descModalTitle">Description</span>
+        <div class="desc-modal-actions">
+          <button type="button" class="btn-secondary" id="descCopyBtn">⧉ Copy</button>
+          <button type="button" class="btn-secondary" id="descCloseBtn" aria-label="Close description modal">✕</button>
         </div>
       </div>
-      <textarea id="descModalTextarea" class="desc-textarea" placeholder="Add a detailed description…"></textarea>
+      <textarea id="descModalTextarea" class="desc-textarea" placeholder="Add a detailed description…" aria-label="Task description details"></textarea>
     </div>
   </div>
 
   <!-- Keyboard Shortcuts Modal -->
-  <div id="shortcutsModal" class="desc-modal-backdrop hidden">
+  <div id="shortcutsModal" class="desc-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="shortcutsModalTitle">
     <div class="shortcuts-modal">
       <div class="shortcuts-modal-header">
-        <span class="shortcuts-modal-title">⌨️ Keyboard Shortcuts</span>
-        <button class="btn-secondary" id="shortcutsCloseBtn">✕</button>
+        <span class="shortcuts-modal-title" id="shortcutsModalTitle">⌨️ Keyboard Shortcuts</span>
+        <button type="button" class="btn-secondary" id="shortcutsCloseBtn" aria-label="Close keyboard shortcuts modal">✕</button>
       </div>
       <div class="shortcuts-modal-body">
         <div class="shortcuts-group">
@@ -413,8 +524,16 @@
         </div>
 
         <div class="shortcuts-group">
+          <div class="shortcuts-group-title">Pomodoro Focus Mode</div>
+          <div class="shortcut-row"><span class="shortcut-desc">Start / Pause timer</span><div class="shortcut-keys"><kbd>Space</kbd></div></div>
+          <div class="shortcut-row"><span class="shortcut-desc">Reset current phase</span><div class="shortcut-keys"><kbd>R</kbd></div></div>
+          <div class="shortcut-row"><span class="shortcut-desc">Skip to next phase</span><div class="shortcut-keys"><kbd>S</kbd></div></div>
+          <div class="shortcut-row"><span class="shortcut-desc">Exit Pomodoro Focus Mode</span><div class="shortcut-keys"><kbd>Esc</kbd></div></div>
+        </div>
+
+        <div class="shortcuts-group">
           <div class="shortcuts-group-title">Views & General</div>
-          <div class="shortcut-row"><span class="shortcut-desc">Switch view (Sheet / Import / Settings)</span><div class="shortcut-keys"><kbd>Ctrl</kbd> + <kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd></div></div>
+          <div class="shortcut-row"><span class="shortcut-desc">Switch view (Sheet / Timesheets / Settings)</span><div class="shortcut-keys"><kbd>Ctrl</kbd> + <kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd></div></div>
           <div class="shortcut-row"><span class="shortcut-desc">Open Keyboard Shortcuts Help</span><div class="shortcut-keys"><kbd>?</kbd></div></div>
           <div class="shortcut-row"><span class="shortcut-desc">Close open modal / overlay</span><div class="shortcut-keys"><kbd>Esc</kbd></div></div>
         </div>

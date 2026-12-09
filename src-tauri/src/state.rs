@@ -63,10 +63,40 @@ pub struct Settings {
 
     #[serde(default)]
     pub theme_base_offset: usize,
+    #[serde(default = "default_scheme_mode")]
+    pub scheme_mode: String,
+    #[serde(default)]
+    pub custom_seed_enabled: bool,
+    #[serde(default = "default_custom_seed_color")]
+    pub custom_seed_color: String,
+    #[serde(default = "default_pomo_work_minutes")]
+    pub pomo_work_minutes: u32,
+    #[serde(default = "default_pomo_short_break_minutes")]
+    pub pomo_short_break_minutes: u32,
+    #[serde(default = "default_pomo_long_break_minutes")]
+    pub pomo_long_break_minutes: u32,
+    #[serde(default = "default_pomo_sessions_before_long_break")]
+    pub pomo_sessions_before_long_break: u32,
+    #[serde(default)]
+    pub pomo_auto_start_breaks: bool,
+    #[serde(default)]
+    pub pomo_auto_start_work: bool,
+    #[serde(default = "default_pomo_auto_log_work")]
+    pub pomo_auto_log_work: bool,
+    #[serde(default = "default_pomo_sound_enabled")]
+    pub pomo_sound_enabled: bool,
 }
 
 fn default_auto_rotate_theme() -> bool {
     true
+}
+
+fn default_scheme_mode() -> String {
+    "auto".to_string()
+}
+
+fn default_custom_seed_color() -> String {
+    "#6750a4".to_string()
 }
 
 fn default_overlay_position() -> String {
@@ -96,6 +126,24 @@ fn default_warning_time() -> String {
 fn default_min_hours_warning() -> f64 {
     7.5
 }
+fn default_pomo_work_minutes() -> u32 {
+    25
+}
+fn default_pomo_short_break_minutes() -> u32 {
+    5
+}
+fn default_pomo_long_break_minutes() -> u32 {
+    15
+}
+fn default_pomo_sessions_before_long_break() -> u32 {
+    4
+}
+fn default_pomo_auto_log_work() -> bool {
+    true
+}
+fn default_pomo_sound_enabled() -> bool {
+    true
+}
 
 impl Default for Settings {
     fn default() -> Self {
@@ -112,6 +160,175 @@ impl Default for Settings {
             auto_rotate_theme: default_auto_rotate_theme(),
             installed_at: None,
             theme_base_offset: 0,
+            scheme_mode: default_scheme_mode(),
+            custom_seed_enabled: false,
+            custom_seed_color: default_custom_seed_color(),
+            pomo_work_minutes: default_pomo_work_minutes(),
+            pomo_short_break_minutes: default_pomo_short_break_minutes(),
+            pomo_long_break_minutes: default_pomo_long_break_minutes(),
+            pomo_sessions_before_long_break: default_pomo_sessions_before_long_break(),
+            pomo_auto_start_breaks: false,
+            pomo_auto_start_work: false,
+            pomo_auto_log_work: default_pomo_auto_log_work(),
+            pomo_sound_enabled: default_pomo_sound_enabled(),
+        }
+    }
+}
+
+fn is_valid_hhmm(s: &str) -> bool {
+    let trimmed = s.trim();
+    let mut parts = trimmed.splitn(2, ':');
+    let Some(h_str) = parts.next() else {
+        return false;
+    };
+    let Some(m_str) = parts.next() else {
+        return false;
+    };
+    matches!(
+        (h_str.parse::<u32>(), m_str.parse::<u32>()),
+        (Ok(h), Ok(m)) if h <= 23 && m <= 59
+    )
+}
+
+fn is_valid_hex_color(s: &str) -> bool {
+    let hex = s.trim().strip_prefix('#').unwrap_or("");
+    (hex.len() == 3 || hex.len() == 6) && hex.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+impl Settings {
+    /// Clamps and validates all settings fields against `.icm/_config/data_schema.json`.
+    pub fn sanitize(&mut self) {
+        let valid_theme = !self.theme.is_empty()
+            && self.theme.len() <= 32
+            && self
+                .theme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        if !valid_theme {
+            self.theme = default_theme();
+        }
+
+        if !self.hour_increment.is_finite() || self.hour_increment < 0.01 || self.hour_increment > 24.0 {
+            self.hour_increment = default_hour_increment();
+        }
+
+        if !self.min_hours_warning.is_finite() {
+            self.min_hours_warning = default_min_hours_warning();
+        } else {
+            self.min_hours_warning = self.min_hours_warning.clamp(0.0, 24.0);
+        }
+
+        if !is_valid_hhmm(&self.warning_time) {
+            self.warning_time = default_warning_time();
+        } else {
+            self.warning_time = self.warning_time.trim().to_string();
+        }
+
+        self.focus_times = self
+            .focus_times
+            .iter()
+            .filter(|t| is_valid_hhmm(t))
+            .take(10)
+            .map(|t| t.trim().to_string())
+            .collect();
+
+        const VALID_POSITIONS: [&str; 6] = [
+            "top-right",
+            "top-left",
+            "bottom-right",
+            "bottom-left",
+            "center-left",
+            "center-right",
+        ];
+        if !VALID_POSITIONS.contains(&self.overlay_position.as_str()) {
+            self.overlay_position = default_overlay_position();
+        }
+
+        const VALID_SCHEMES: [&str; 3] = ["auto", "dark", "light"];
+        if !VALID_SCHEMES.contains(&self.scheme_mode.as_str()) {
+            self.scheme_mode = default_scheme_mode();
+        }
+
+        if !is_valid_hex_color(&self.custom_seed_color) {
+            self.custom_seed_color = default_custom_seed_color();
+        } else {
+            self.custom_seed_color = self.custom_seed_color.trim().to_string();
+        }
+
+        self.pomo_work_minutes = self.pomo_work_minutes.clamp(1, 180);
+        self.pomo_short_break_minutes = self.pomo_short_break_minutes.clamp(1, 60);
+        self.pomo_long_break_minutes = self.pomo_long_break_minutes.clamp(1, 90);
+        self.pomo_sessions_before_long_break = self.pomo_sessions_before_long_break.clamp(1, 12);
+    }
+}
+
+/// Minimal read-only configuration subset exposed to the Quick Capture HUD window.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HudConfig {
+    pub theme: String,
+    pub theme_base_offset: usize,
+    pub auto_rotate_theme: bool,
+    pub installed_at: Option<u64>,
+    pub scheme_mode: String,
+    pub custom_seed_enabled: bool,
+    pub custom_seed_color: String,
+    pub hour_increment: f64,
+    pub read_only: bool,
+}
+
+impl HudConfig {
+    pub fn from_settings(s: &Settings, read_only: bool) -> Self {
+        Self {
+            theme: s.theme.clone(),
+            theme_base_offset: s.theme_base_offset,
+            auto_rotate_theme: s.auto_rotate_theme,
+            installed_at: s.installed_at,
+            scheme_mode: s.scheme_mode.clone(),
+            custom_seed_enabled: s.custom_seed_enabled,
+            custom_seed_color: s.custom_seed_color.clone(),
+            hour_increment: s.hour_increment,
+            read_only,
+        }
+    }
+}
+
+// ── Live Overlay Timer State (DOC-01 Option A) ───────────────────────────────
+
+/// Snapshot of the currently active Pomodoro or row timer displayed in the floating desktop overlay pill.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OverlayTimerState {
+    pub active: bool,
+    pub running: bool,
+    pub mode: String,
+    pub label: String,
+    pub time_str: String,
+}
+
+impl OverlayTimerState {
+    pub fn sanitize(&mut self) {
+        const VALID_MODES: [&str; 5] = [
+            "idle",
+            "pomodoro-work",
+            "pomodoro-short",
+            "pomodoro-long",
+            "timer",
+        ];
+        if !VALID_MODES.contains(&self.mode.as_str()) {
+            self.mode = if self.active {
+                "timer".to_string()
+            } else {
+                "idle".to_string()
+            };
+        }
+        self.label = self.label.trim().chars().take(24).collect();
+        self.time_str = self.time_str.trim().chars().take(16).collect();
+        if !self.active {
+            self.running = false;
+            self.mode = "idle".to_string();
+            self.label.clear();
+            self.time_str.clear();
         }
     }
 }
@@ -120,6 +337,7 @@ impl Default for Settings {
 
 /// Describes why the app is in emergency mode and what the user/IT should do.
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct EmergencyModeInfo {
     /// Human-readable reason shown in the UI.
     pub reason: String,
@@ -147,10 +365,6 @@ pub struct AppState {
     /// Always populated by the time the main window is shown.
     pub settings: Mutex<Option<Settings>>,
 
-    /// Tracks whether any data file was found in plaintext (legacy) format
-    /// on last load, so the next save will re-encrypt it.
-    pub has_legacy_plaintext: Mutex<bool>,
-
     /// Tracks whether the hours warning banner is currently active.
     /// Set by the frontend via `set_warning_active` command, checked by the
     /// scheduler on each tick to decide whether to restore the window.
@@ -161,6 +375,12 @@ pub struct AppState {
 
     /// Cached encryption key retrieved from OS keychain at startup.
     pub crypto_key: Option<SecretVec<u8>>,
+
+    /// Runtime flag to block all writes if a critical load fails (e.g. unrecoverable decrypt failure).
+    pub write_protected: std::sync::atomic::AtomicBool,
+
+    /// Latest active timer snapshot displayed in the floating desktop overlay pill.
+    pub overlay_timer: Mutex<OverlayTimerState>,
 }
 
 impl AppState {
@@ -177,10 +397,11 @@ impl AppState {
             keychain_status,
             emergency_mode: None,
             settings: Mutex::new(None),
-            has_legacy_plaintext: Mutex::new(false),
             warning_active: Mutex::new(false),
             write_lock: tokio::sync::Mutex::new(()),
             crypto_key,
+            write_protected: std::sync::atomic::AtomicBool::new(false),
+            overlay_timer: Mutex::new(OverlayTimerState::default()),
         }
     }
 
@@ -215,6 +436,9 @@ impl AppState {
     /// Returns true if the app should refuse all write operations.
     pub fn is_read_only(&self) -> bool {
         self.emergency_mode.is_some()
+            || self
+                .write_protected
+                .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Returns true if the keychain is available for encryption operations.
@@ -279,6 +503,12 @@ macro_rules! guard_write {
                     .unwrap_or_else(|_| "WRITE_BLOCKED_EMERGENCY_MODE".to_string()),
             );
         }
+        if $state.write_protected.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(
+                serde_json::to_string(&$crate::state::WriteBlockedError::new("Data corrupted or unreadable"))
+                    .unwrap_or_else(|_| "WRITE_BLOCKED_EMERGENCY_MODE".to_string()),
+            );
+        }
     };
 }
 
@@ -317,9 +547,20 @@ mod tests {
     }
 
     #[test]
-    fn test_is_read_only_when_emergency_mode_set() {
+    fn test_is_read_only_when_emergency_mode_or_write_protected_set() {
         let mut state = make_state(KeychainStatus::Unavailable("test".to_string()));
         assert!(!state.is_read_only()); // not yet set
+
+        state
+            .write_protected
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(state.is_read_only());
+
+        state
+            .write_protected
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(!state.is_read_only());
+
         state.set_emergency_mode("Keychain unavailable".to_string(), true);
         assert!(state.is_read_only());
     }
@@ -385,5 +626,78 @@ mod tests {
         let result = state.decrypt(plaintext_payload).unwrap();
         assert!(result.needs_reencrypt());
         assert_eq!(result.into_plaintext(), plaintext_payload);
+    }
+
+    #[test]
+    fn test_func01_emergency_mode_info_camel_case() {
+        let info = EmergencyModeInfo {
+            reason: "Keychain locked".to_string(),
+            encrypted_data_exists: true,
+        };
+        let json = serde_json::to_string(&info).unwrap();
+        assert!(json.contains("\"encryptedDataExists\":true"));
+        assert!(!json.contains("encrypted_data_exists"));
+    }
+
+    #[test]
+    fn test_sec06_settings_sanitize_clamps_and_validates() {
+        let mut s = Settings {
+            theme: "../evil".to_string(),
+            hour_increment: -5.0,
+            min_hours_warning: 99.0,
+            warning_time: "99:99".to_string(),
+            focus_times: vec!["11:00".to_string(), "bad".to_string()],
+            overlay_position: "floating-moon".to_string(),
+            scheme_mode: "ultraviolet".to_string(),
+            custom_seed_color: "not-a-color".to_string(),
+            pomo_work_minutes: 0,
+            pomo_short_break_minutes: 999,
+            pomo_long_break_minutes: 0,
+            pomo_sessions_before_long_break: 50,
+            ..Settings::default()
+        };
+        s.sanitize();
+        assert_eq!(s.theme, "midnight");
+        assert_eq!(s.hour_increment, 0.5);
+        assert_eq!(s.min_hours_warning, 24.0);
+        assert_eq!(s.warning_time, "16:30");
+        assert_eq!(s.focus_times, vec!["11:00".to_string()]);
+        assert_eq!(s.overlay_position, "top-right");
+        assert_eq!(s.scheme_mode, "auto");
+        assert_eq!(s.custom_seed_color, "#6750a4");
+        assert_eq!(s.pomo_work_minutes, 1);
+        assert_eq!(s.pomo_short_break_minutes, 60);
+        assert_eq!(s.pomo_long_break_minutes, 1);
+        assert_eq!(s.pomo_sessions_before_long_break, 12);
+    }
+
+    #[test]
+    fn test_doc01_overlay_timer_state_sanitize_and_camel_case() {
+        let mut active = OverlayTimerState {
+            active: true,
+            running: true,
+            mode: "invalid-mode".to_string(),
+            label: "  DEEP FOCUS SESSION OVERFLOWING  ".to_string(),
+            time_str: " 24:59 ".to_string(),
+        };
+        active.sanitize();
+        assert_eq!(active.mode, "timer");
+        assert!(active.label.chars().count() <= 24);
+        assert_eq!(active.time_str, "24:59");
+        let json = serde_json::to_string(&active).unwrap();
+        assert!(json.contains("\"timeStr\":\"24:59\""));
+
+        let mut idle = OverlayTimerState {
+            active: false,
+            running: true,
+            mode: "pomodoro-work".to_string(),
+            label: "FOCUS".to_string(),
+            time_str: "10:00".to_string(),
+        };
+        idle.sanitize();
+        assert!(!idle.running);
+        assert_eq!(idle.mode, "idle");
+        assert!(idle.label.is_empty());
+        assert!(idle.time_str.is_empty());
     }
 }

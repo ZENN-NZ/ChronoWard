@@ -1,11 +1,25 @@
-import { generateId, escHtml, sanitizeCsvCell, getTodayString, formatDate, getWeekMonday, dayAbbr, getWeekdayDates, parseTicketNum } from './utils.js';
+import {
+  generateId,
+  escHtml,
+  sanitizeCsvCell,
+  getTodayString,
+  formatDate,
+  getWeekMonday,
+  getWeekSunday,
+  dayAbbr,
+  getWeekdayDates,
+  parseTicketNum,
+  validateHudPayload,
+  evaluateMidnightRollover,
+  formatHours,
+  computeRotatedThemeId,
+  shiftDateStr,
+  diffDaysInclusive,
+} from './utils.js';
 import * as api from './api.js';
 import { store } from './state.js';
 import * as timersModule from './timers.js';
-
-const invoke = (cmd, args) => window.__TAURI__?.core?.invoke(cmd, args);
-const listen = (event, handler) => window.__TAURI__?.event?.listen(event, handler);
-const emit = (event, payload) => window.__TAURI__?.event?.emit(event, payload);
+import { M3_THEMES, applyM3ThemeToDocument } from './m3-color.js';
 
 // ---- State ----
 let settings             = {};
@@ -13,100 +27,116 @@ let sheets               = {};
 let timers               = {};
 let currentDate          = '';
 let projectMode          = false;
-let detailedMode           = false;
+let detailedMode         = false;
 let activeDescTimerId    = null;
-let isEmergencyMode      = false;    // NEW: set true if keychain unavailable
 let isCleanSlateMode     = false;    // Clean Slate Isolation Mode state
 
-let rowCounter      = 0;
 let dataChangeTimer = null;
-
-const THEMES = [
-  { id: 'midnight', name: 'Midnight', colors: ['#0d0e14', '#7c6df8', '#252636'] },
-  { id: 'obsidian', name: 'Obsidian', colors: ['#090a0f', '#5b6af0', '#1e1f2e'] },
-  { id: 'aurora',   name: 'Aurora',   colors: ['#0a0e1a', '#00d4ff', '#1c2840'] },
-  { id: 'ember',    name: 'Ember',    colors: ['#0f0c0a', '#ff6630', '#2e221e'] },
-  { id: 'forest',   name: 'Forest',   colors: ['#080f0a', '#44d980', '#1a2e1e'] },
-  { id: 'rose',     name: 'Rose',     colors: ['#0f080e', '#e066cc', '#2e1a2e'] },
-  { id: 'steel',    name: 'Steel',    colors: ['#0a0c10', '#8899cc', '#222630'] },
-  { id: 'void',     name: 'Void',     colors: ['#000000', '#ffffff', '#181818'] },
-  { id: 'neon',     name: 'Neon',     colors: ['#050510', '#00ffcc', '#1a1a3a'] },
-  { id: 'light',    name: 'Light',    colors: ['#f5f6fa', '#5b6af0', '#d8dae8'] },
-];
+const THEMES = M3_THEMES;
 
 
 
 // ---- Init ----
 async function init() {
+  try {
   // Wire up event listeners BEFORE loading data
   setupStaticListeners();
   setupEventListeners();
 
-  const loadedSettings = await invoke('load_settings');
+  const loadedSettings = await api.loadSettings();
   store.settings = loadedSettings || {};
   settings = store.settings;
-  const sheetsResult = await invoke('load_sheets');
+  const sheetsResult = await api.loadSheets();
 
   // Handle emergency mode (Decision 1c-ii)
-  if (sheetsResult.ok === false && sheetsResult.code === 'EMERGENCY_MODE') {
-    enterEmergencyMode(sheetsResult);
+  let pendingEmergencyInfo = null;
+  if (sheetsResult.ok === false) {
+    store.isEmergencyMode = true;
+    pendingEmergencyInfo = sheetsResult;
     // Still load settings (they may be readable even in emergency mode)
     // and render a read-only view of whatever we have
     sheets = {};
+    store.sheets = sheets;
   } else {
     sheets = sheetsResult.data || {};
+    store.sheets = sheets;
 
-    // Warn if corrupt data was quarantined
+    // Warn if corrupt data was quarantined or restored from backup
     if (sheetsResult.warning === 'CORRUPT_DATA_QUARANTINED') {
       showCorruptDataWarning(sheetsResult.quarantinedTo);
+    } else if (sheetsResult.warning === 'RECOVERED_FROM_BACKUP') {
+      showToast('ℹ Timesheet data restored from backup', 6000);
     }
   }
 
-  const loadedTimers = await invoke('load_timers');
+  const loadedTimers = await api.loadTimers();
   store.timers = loadedTimers || {};
   timers = store.timers;
 
+  // Prune orphaned row timers whose rows no longer exist in any saved sheet
+  if (!store.isEmergencyMode && sheetsResult.ok !== false) {
+    const prunedCount = timersModule.pruneOrphanedRowTimers(timers, sheets);
+    if (prunedCount > 0) {
+      store.timers = timers;
+      api.saveTimers(timers).catch(err => console.error('save_timers (prune) failed:', err));
+    }
+  }
+
   currentDate = getTodayString();
+  store.currentDate = currentDate;
   document.getElementById('selectedDate').value = currentDate;
 
   const installedAt = settings.installedAt || Date.now();
   if (!settings.installedAt) {
     settings.installedAt = installedAt;
+    if (!store.isEmergencyMode) {
+      store.settings = settings;
+      api.saveSettings(settings).catch(err => console.error(err));
+    }
   }
 
-  let activeTheme = settings.theme || 'midnight';
-  if (settings.autoRotateTheme !== false) {
-    const W = Math.floor((Date.now() - installedAt) / (1000 * 3600 * 24 * 7));
-    const baseOffset = settings.themeBaseOffset || 0;
-    activeTheme = THEMES[(baseOffset + W) % THEMES.length].id;
-  }
+  const activeTheme = computeRotatedThemeId(THEMES, settings);
 
   applyTheme(activeTheme, false);
   renderThemeGrid();
   applySettingsToUI();
+  initPomodoroFromSettings();
 
   projectMode = settings.projectMode || false;
+  store.projectMode = projectMode;
   document.getElementById('projectModeToggle').checked = projectMode;
   document.getElementById('settingProjectMode').checked = projectMode;
   applyProjectMode();
 
   detailedMode = settings.detailedMode || false;
+  store.detailedMode = detailedMode;
   document.getElementById('detailedModeToggle').checked = detailedMode;
   document.getElementById('settingDetailedMode').checked = detailedMode;
   applyDetailedMode();
 
   loadSheetForDate(currentDate);
+  if (pendingEmergencyInfo) {
+    enterEmergencyMode(pendingEmergencyInfo);
+  }
   restoreTimers();
-  setupHoursWarning();
   renderWeeklyCompletion();
   setupKeyboardShortcuts();
 
   document.getElementById('selectedDate').addEventListener('change', (e) => {
+    if (!e.target.value) {
+      e.target.value = currentDate;
+      return;
+    }
     saveCurrentSheet();
     currentDate = e.target.value;
+    store.currentDate = currentDate;
     loadSheetForDate(currentDate);
     renderWeeklyCompletion();
   });
+
+  let isWindowFocused = document.hasFocus();
+  window.addEventListener('focus', () => { isWindowFocused = true; window.lastActivity = Date.now(); });
+  window.addEventListener('blur',  () => { isWindowFocused = false; });
 
   document.addEventListener('mousemove', () => { window.lastActivity = Date.now(); });
   document.addEventListener('keydown',   () => { window.lastActivity = Date.now(); });
@@ -114,40 +144,96 @@ async function init() {
   window.lastActivity = Date.now();
 
   // Tell main process we're ready — triggers emergency-mode event if needed
-  await emit('renderer-ready');
+  await api.emitEvent('renderer-ready');
 
-  // Idle detection: if window has been unfocused for >1 min, minimize to tray
+  // Idle detection (FUNC-06): if visible window has been unfocused & idle for >1 min, minimize to tray
+  // Never fire while document.hidden is true (already hidden in tray) to avoid overlay spam.
   setInterval(() => {
-    if (document.hidden && Date.now() - window.lastActivity > 60 * 1000) {
+    if (!isWindowFocused && !document.hidden && Date.now() - window.lastActivity > 60 * 1000) {
       window.lastActivity = Date.now();
-      invoke('minimize_to_tray').catch(() => {});
+      api.minimizeToTray().catch(() => {});
     }
   }, 10000);
+
+  // Midnight rollover detection
+  let lastKnownToday = getTodayString();
+  setInterval(() => {
+    const realToday = getTodayString();
+    const rollover = evaluateMidnightRollover(lastKnownToday, realToday, currentDate);
+    if (rollover.dayChanged) {
+      lastKnownToday = rollover.nextKnownToday;
+
+      // Recalculate weekly theme rotation on day change (safe non-negative modulo)
+      if (settings.autoRotateTheme !== false) {
+        const activeTheme = computeRotatedThemeId(THEMES, settings);
+        applyTheme(activeTheme, false);
+        renderThemeGrid();
+      }
+
+      // FUNC-04: Reset Pomodoro daily focus counters at midnight
+      timersModule.resetPomodoroDailyStats(pomodoroState, realToday);
+      persistPomodoroState();
+
+      // If user was viewing the old "today", move them to the new today automatically
+      if (rollover.shouldMoveCurrentDate && !store.isEmergencyMode) {
+        saveCurrentSheet();
+        currentDate = realToday;
+        store.currentDate = currentDate;
+        document.getElementById('selectedDate').value = currentDate;
+        loadSheetForDate(currentDate);
+        renderWeeklyCompletion();
+      }
+
+      if (isCleanSlateMode) {
+        refreshCleanSlateTaskOptions();
+      }
+      renderPomodoroUI();
+    }
+  }, 60000);
+  } catch (err) {
+    console.error('Init failed:', err);
+    document.body.innerHTML = `<div style="padding: 2rem; color: #ff5555; font-family: monospace;"><h2>Init Failed</h2><p>${escHtml(err.message || String(err))}</p></div>`;
+  }
 }
 
 // ── Emergency mode UI ─────────────────────────────────────────────────────────
 
-function enterEmergencyMode(info) {
-  isEmergencyMode = true;
+function enterEmergencyMode(info = {}) {
+  store.isEmergencyMode = true;
+  const normalized = info || {};
+  const encryptedExists = normalized.encryptedDataExists ?? normalized.encrypted_data_exists ?? false;
   const banner = document.getElementById('emergencyModeBanner');
   if (banner) {
     banner.classList.remove('hidden');
     const msgEl = banner.querySelector('.emergency-text');
     if (msgEl) {
-      msgEl.textContent = info.encryptedDataExists
-        ? `Read-only mode: your timesheet data is encrypted but the OS keychain is unavailable. ` +
-          `No data has been lost. Contact your IT administrator to restore keychain access.`
-        : `Read-only mode: the OS keychain is unavailable. ` +
-          `Data cannot be saved until the keychain is restored.`;
+      if (normalized.code === 'DECRYPT_FAILED' || normalized.code === 'WRITE_PROTECTED') {
+        msgEl.textContent = `Read-only mode: failed to decrypt your data. ` +
+          `No data has been lost. Reason: ${normalized.reason || 'Unknown error'}`;
+      } else {
+        msgEl.textContent = encryptedExists
+          ? `Read-only mode: your timesheet data is encrypted but the OS keychain is unavailable. ` +
+            `No data has been lost. Contact your IT administrator to restore keychain access.`
+          : `Read-only mode: the OS keychain is unavailable. ` +
+            `Data cannot be saved until the keychain is restored.`;
+      }
     }
   }
 
-  // Disable all save-related UI
+  // Disable all mutating UI (keep #selectedDate enabled so historical sheets can still be viewed read-only)
   document.querySelectorAll(
-    '.btn-primary, .stepper-btn, .task-input, .hours-input, .ot-toggle, .timer-btn, .timer-stop-btn'
+    '.btn-primary, .stepper-btn, .task-input, .hours-input, .ticket-input, .desc-btn, .ot-toggle, ' +
+    '.timer-btn, .timer-stop-btn, .row-menu-btn, .row-checkbox, #selectAllCheck, #cleanSlateBtn, ' +
+    '#deleteSelectedBtn, #projectModeToggle, #detailedModeToggle, ' +
+    '#view-settings input, #view-settings select, #view-settings button, ' +
+    '#cleanSlateContainer input, #cleanSlateContainer select, #cleanSlateContainer button'
   ).forEach(el => {
     el.disabled = true;
-    el.title = 'Read-only: keychain unavailable';
+    el.title = 'Read-only: keychain unavailable or data write-protected';
+  });
+  document.querySelectorAll('.theme-swatch').forEach(el => {
+    el.setAttribute('aria-disabled', 'true');
+    el.classList.add('is-disabled-readonly');
   });
 }
 
@@ -167,6 +253,7 @@ function setupStaticListeners() {
   document.getElementById('addRowBtn').addEventListener('click', () => addRow());
   document.getElementById('exportBtn').addEventListener('click', () => exportCSV());
   document.getElementById('deleteSelectedBtn').addEventListener('click', () => deleteCheckedRows());
+  document.getElementById('jumpTodayBtn')?.addEventListener('click', () => jumpToToday());
   
   const cleanSlateBtn = document.getElementById('cleanSlateBtn');
   if (cleanSlateBtn) cleanSlateBtn.addEventListener('click', () => toggleCleanSlateMode());
@@ -174,9 +261,37 @@ function setupStaticListeners() {
   if (exitCleanSlateBtn) exitCleanSlateBtn.addEventListener('click', () => toggleCleanSlateMode());
   
   document.getElementById('cleanSlateTaskSelect')?.addEventListener('change', () => onCleanSlateTaskSelectChange());
+  document.getElementById('cleanSlateCustomInput')?.addEventListener('input', () => syncCleanSlateTaskEditToRowDebounced());
+  document.getElementById('cleanSlateCustomInput')?.addEventListener('blur', () => flushCleanSlateTaskEdit());
+  document.getElementById('cleanSlateProjectSelect')?.addEventListener('change', () => flushCleanSlateTaskEdit());
   document.getElementById('cleanSlateStartPauseBtn')?.addEventListener('click', () => cleanSlateToggleTimer());
-  document.getElementById('cleanSlateRingWrap')?.addEventListener('click', () => cleanSlateToggleTimer());
+  const ringWrap = document.getElementById('cleanSlateRingWrap');
+  if (ringWrap) {
+    ringWrap.addEventListener('click', () => cleanSlateToggleTimer());
+    ringWrap.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ' || e.code === 'Space') {
+        e.preventDefault();
+        cleanSlateToggleTimer();
+      }
+    });
+  }
   document.getElementById('cleanSlateLogBtn')?.addEventListener('click', () => cleanSlateLogFocus());
+  document.getElementById('pomoResetBtn')?.addEventListener('click', () => onPomodoroReset());
+  document.getElementById('pomoSkipBtn')?.addEventListener('click', () => onPomodoroSkip());
+  document.getElementById('pomoConfigToggleBtn')?.addEventListener('click', () => togglePomodoroConfigPanel());
+
+  document.querySelectorAll('.pomo-phase-tab').forEach(tab => {
+    tab.addEventListener('click', () => onPomodoroPhaseTabClick(tab.dataset.pomoPhase));
+  });
+  document.querySelectorAll('.pomo-preset-chip').forEach(chip => {
+    chip.addEventListener('click', () => applyPomodoroPreset(chip.dataset.pomoPreset));
+  });
+  ['pomoWorkMinsInput', 'pomoShortBreakMinsInput', 'pomoLongBreakMinsInput', 'pomoCyclesInput'].forEach(id => {
+    document.getElementById(id)?.addEventListener('change', () => onPomodoroConfigInputChanged());
+  });
+  ['pomoAutoStartBreaks', 'pomoAutoStartWork', 'pomoAutoLogWork', 'pomoSoundEnabled'].forEach(id => {
+    document.getElementById(id)?.addEventListener('change', () => onPomodoroConfigInputChanged());
+  });
 
   // Project / Detailed mode toggles
   document.getElementById('projectModeToggle').addEventListener('change', () => toggleProjectMode());
@@ -196,6 +311,49 @@ function setupStaticListeners() {
   document.getElementById('settingProjectMode').addEventListener('change', () => syncProjectModeFromSettings());
   document.getElementById('settingDetailedMode').addEventListener('change', () => syncDetailedModeFromSettings());
 
+  // M3 Dynamic Color controls (FUNC-02: persist immediately so HUD & restarts stay in sync)
+  let customSeedSaveTimer = null;
+  const persistAppearanceChange = (debounced = false) => {
+    if (store.isEmergencyMode) return;
+    store.settings = settings;
+    const doSave = () => api.saveSettings(settings).catch(err => console.error('save_settings failed:', err));
+    if (debounced) {
+      clearTimeout(customSeedSaveTimer);
+      customSeedSaveTimer = setTimeout(doSave, 250);
+    } else {
+      doSave();
+    }
+  };
+  const schemeModeEl = document.getElementById('settingSchemeMode');
+  if (schemeModeEl) {
+    schemeModeEl.addEventListener('change', (e) => {
+      if (store.isEmergencyMode) return;
+      settings.schemeMode = e.target.value;
+      applyTheme(currentActiveTheme, false);
+      persistAppearanceChange(false);
+    });
+  }
+  const customSeedToggleEl = document.getElementById('settingCustomSeedToggle');
+  if (customSeedToggleEl) {
+    customSeedToggleEl.addEventListener('change', (e) => {
+      if (store.isEmergencyMode) return;
+      settings.customSeedEnabled = e.target.checked;
+      applyTheme(currentActiveTheme, false);
+      persistAppearanceChange(false);
+    });
+  }
+  const customSeedColorEl = document.getElementById('settingCustomSeedColor');
+  if (customSeedColorEl) {
+    customSeedColorEl.addEventListener('input', (e) => {
+      if (store.isEmergencyMode) return;
+      settings.customSeedColor = e.target.value;
+      if (settings.customSeedEnabled) {
+        applyTheme(currentActiveTheme, false);
+        persistAppearanceChange(true);
+      }
+    });
+  }
+
   // Description modal
   document.getElementById('descModal').addEventListener('click', (e) => closeDescModal(e));
   document.getElementById('descCopyBtn').addEventListener('click', () => copyDescription());
@@ -206,7 +364,7 @@ function setupStaticListeners() {
 
 async function setupEventListeners() {
   store.on('check-hours-warning', () => {
-    if (currentDate === getTodayString()) checkHoursWarning();
+    checkHoursWarning();
   });
 
   store.on('emergency-mode', (payload) => {
@@ -221,18 +379,42 @@ async function setupEventListeners() {
     timers = newTimers || {};
   });
 
-  store.on('hud-entry-added', (payload) => {
-    if (!payload || !payload.date || !payload.row) return;
+  store.on('hud-entry-added', async (payload) => {
+    const reqTimerId = payload?.row?.timerId;
+    if (store.isEmergencyMode) {
+      api.emitEvent('hud-entry-failed', { error: 'Read-only mode', timerId: reqTimerId });
+      return;
+    }
+
+    const validation = validateHudPayload(payload);
+    if (!validation.isValid) {
+      api.emitEvent('hud-entry-failed', { error: validation.error, timerId: reqTimerId });
+      return;
+    }
+    const safeRow = validation.safeRow;
 
     if (currentDate === payload.date) {
-      addRow(payload.row);
-      saveCurrentSheet();
-      renderWeeklyCompletion();
+      addRow(safeRow);
+      onDataChange();
+      const ok = await saveCurrentSheet();
+      if (ok) {
+        if (isCleanSlateMode) refreshCleanSlateTaskOptions();
+        api.emitEvent('hud-entry-saved', { date: payload.date, timerId: safeRow.timerId });
+        showToast('⚡ Quick log entry added');
+      } else {
+        api.emitEvent('hud-entry-failed', { error: lastSaveError || 'Failed to save timesheet', timerId: safeRow.timerId });
+      }
     } else {
       if (!sheets[payload.date]) sheets[payload.date] = [];
-      sheets[payload.date].push(payload.row);
-      if (!isEmergencyMode) {
-        invoke('save_sheets', { sheets }).catch(console.error);
+      sheets[payload.date].push(safeRow);
+      store.sheets = sheets;
+      const ok = await flushSheetsToDisk();
+      if (ok) {
+        renderWeeklyCompletion();
+        api.emitEvent('hud-entry-saved', { date: payload.date, timerId: safeRow.timerId });
+        showToast('⚡ Quick log entry added');
+      } else {
+        api.emitEvent('hud-entry-failed', { error: lastSaveError || 'Failed to save timesheet', timerId: safeRow.timerId });
       }
     }
   });
@@ -258,7 +440,7 @@ function renderWeeklyCompletion() {
   const wrapper   = document.getElementById('weeklyCompletion');
   if (!container || !wrapper) return;
 
-  const minHours  = settings.minHoursWarning || 7.5;
+  const minHours  = settings.minHoursWarning ?? 7.5;
 
   // Get all weekday dates for the week containing currentDate (Mon-Fri)
   const weekdayDates = getWeekdayDates(currentDate);
@@ -283,18 +465,24 @@ function renderWeeklyCompletion() {
     const abbr = dayAbbr(dateStr);
     // Only turn green (completed class) if complete/filled out.
     // Otherwise keep it neutral (no completed or incomplete class).
-    const cls = isComplete ? 'completed' : '';
-    const chip = document.createElement('span');
-    chip.className = `weekly-day-chip ${cls}`.trim();
+    const isCurrent = dateStr === currentDate;
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = `weekly-day-chip${isComplete ? ' completed' : ''}${isCurrent ? ' is-current-day' : ''}`;
     chip.innerHTML = `<span>${abbr}</span><span class="chip-status"></span>`;
-    chip.title = `${abbr} ${dateStr}: ${hours.toFixed(1)}h / ${minHours}h`;
+    chip.title = `${abbr} ${dateStr}: ${formatHours(hours)}h / ${formatHours(minHours)}h (Click to open)`;
+    chip.setAttribute('aria-label', `${abbr} ${dateStr}, ${formatHours(hours)} of ${formatHours(minHours)} hours${isCurrent ? ', currently viewing' : ''}`);
+    if (isCurrent) chip.setAttribute('aria-current', 'date');
 
-    // Add active styling or visual cue if this chip represents the currently active/selected date
-    if (dateStr === currentDate) {
-      chip.style.borderColor = 'var(--accent)';
-      chip.style.boxShadow = '0 0 6px var(--accent-glow)';
-      chip.style.fontWeight = 'bold';
-    }
+    chip.addEventListener('click', () => {
+      if (dateStr === currentDate) return;
+      saveCurrentSheet();
+      currentDate = dateStr;
+      store.currentDate = currentDate;
+      document.getElementById('selectedDate').value = currentDate;
+      loadSheetForDate(currentDate);
+      renderWeeklyCompletion();
+    });
 
     chips.push(chip);
   });
@@ -307,9 +495,37 @@ function renderWeeklyCompletion() {
 }
 
 // ---- Theme ----
+let currentActiveTheme = 'midnight';
+
 function applyTheme(themeId, shouldSave = true) {
   if (!THEMES.find(t => t.id === themeId)) return;
-  document.body.className = `theme-${themeId}`;
+  currentActiveTheme = themeId;
+
+  const customSeedEnabled = Boolean(settings.customSeedEnabled);
+  const customSeedColor = settings.customSeedColor || '#6750a4';
+  const schemeMode = settings.schemeMode || 'auto';
+
+  const m3Options = {
+    customSeed: customSeedEnabled ? customSeedColor : null,
+    seed: customSeedEnabled ? customSeedColor : undefined,
+    schemeMode: schemeMode,
+  };
+  if (schemeMode === 'dark') m3Options.isDark = true;
+  if (schemeMode === 'light') m3Options.isDark = false;
+
+  if (typeof applyM3ThemeToDocument === 'function') {
+    applyM3ThemeToDocument(themeId, m3Options, document);
+  } else {
+    document.body.className = `theme-${themeId}`;
+  }
+
+  // Broadcast theme update to secondary windows (Quick Capture HUD & Desktop Overlay)
+  api.emitEvent('theme-updated', {
+    themeId,
+    customSeedEnabled,
+    customSeedColor,
+    schemeMode,
+  }).catch(() => {});
 
   if (shouldSave) {
     const installedAt = settings.installedAt || Date.now();
@@ -320,43 +536,72 @@ function applyTheme(themeId, shouldSave = true) {
 
     settings.theme = themeId;
     settings.themeBaseOffset = baseOffset;
-    if (!isEmergencyMode) {
+    if (!store.isEmergencyMode) {
       store.settings = settings;
-      invoke('save_settings', { settings }).catch(err => console.error('save_settings failed:', err));
+      api.saveSettings(settings).catch(err => console.error('save_settings failed:', err));
     }
   }
 
   document.querySelectorAll('.theme-swatch').forEach(el => {
-    const isActive = el.dataset.theme === themeId;
+    const isActive = !customSeedEnabled && el.dataset.theme === themeId;
     el.classList.toggle('active', isActive);
     el.setAttribute('aria-checked', isActive ? 'true' : 'false');
   });
 }
 
 function selectTheme(themeId) {
+  if (store.isEmergencyMode) return;
+  if (settings.customSeedEnabled) {
+    settings.customSeedEnabled = false;
+    const customSeedToggleEl = document.getElementById('settingCustomSeedToggle');
+    if (customSeedToggleEl) customSeedToggleEl.checked = false;
+  }
   applyTheme(themeId, true);
 }
 
 function renderThemeGrid() {
   const grid = document.getElementById('themeGrid');
+  if (!grid) return;
   grid.innerHTML = '';
+  const activeId = currentActiveTheme || settings.theme || 'midnight';
+  const customSeedEnabled = Boolean(settings.customSeedEnabled);
   THEMES.forEach(theme => {
+    const isActive = !customSeedEnabled && activeId === theme.id;
     const swatch = document.createElement('div');
-    swatch.className = `theme-swatch${settings.theme === theme.id ? ' active' : ''}`;
+    swatch.className = `theme-swatch${isActive ? ' active' : ''}${store.isEmergencyMode ? ' is-disabled-readonly' : ''}`;
     swatch.dataset.theme = theme.id;
     swatch.setAttribute('role', 'radio');
-    swatch.setAttribute('aria-checked', settings.theme === theme.id ? 'true' : 'false');
+    swatch.setAttribute('aria-checked', isActive ? 'true' : 'false');
     swatch.setAttribute('aria-label', `${theme.name} theme`);
     swatch.setAttribute('tabindex', '0');
-    swatch.onclick = () => selectTheme(theme.id);
-    swatch.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') selectTheme(theme.id); };
+    if (store.isEmergencyMode) swatch.setAttribute('aria-disabled', 'true');
+    swatch.addEventListener('click', () => selectTheme(theme.id));
+    swatch.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        selectTheme(theme.id);
+      }
+    });
 
+    // Rich M3 3-tone HCT preview: Surface container base + Primary pill + Tertiary accent dot
     const preview = document.createElement('div');
     preview.className = 'swatch-preview';
-    preview.style.cssText = `background:linear-gradient(135deg,${theme.colors[0]} 50%,${theme.colors[2]} 100%);position:relative;`;
-    const dot = document.createElement('div');
-    dot.style.cssText = `position:absolute;bottom:4px;right:4px;width:8px;height:8px;border-radius:50%;background:${theme.colors[1]};`;
-    preview.appendChild(dot);
+    preview.style.setProperty('--swatch-bg', theme.colors[0]);
+
+    // Primary tonal pill
+    const primaryPill = document.createElement('div');
+    primaryPill.className = 'swatch-primary-pill';
+    primaryPill.title = 'Primary Tonal Accent';
+    primaryPill.style.setProperty('--swatch-primary', theme.colors[1]);
+
+    // Tertiary accent dot
+    const tertiaryDot = document.createElement('div');
+    tertiaryDot.className = 'swatch-tertiary-dot';
+    tertiaryDot.title = 'Tertiary Accent Tone';
+    tertiaryDot.style.setProperty('--swatch-tertiary', theme.colors[2]);
+
+    preview.appendChild(primaryPill);
+    preview.appendChild(tertiaryDot);
 
     const name = document.createElement('div');
     name.className = 'swatch-name';
@@ -371,7 +616,7 @@ function renderThemeGrid() {
 // ---- Settings ----
 function applySettingsToUI() {
   document.getElementById('settingIncrement').value       = settings.hourIncrement   || 0.5;
-  document.getElementById('settingMinHours').value        = settings.minHoursWarning || 7.5;
+  document.getElementById('settingMinHours').value        = settings.minHoursWarning ?? 7.5;
   document.getElementById('settingWarningTime').value     = settings.warningTime     || '16:30';
   document.getElementById('settingAutoStart').checked     = settings.autoStart ?? true;
   document.getElementById('settingOverlayPosition').value = settings.overlayPosition || 'top-right';
@@ -381,14 +626,21 @@ function applySettingsToUI() {
   document.getElementById('focusTime1').value = ft[0] || '11:00';
   document.getElementById('focusTime2').value = ft[1] || '14:00';
   document.getElementById('focusTime3').value = ft[2] || '16:00';
+  const schemeModeEl = document.getElementById('settingSchemeMode');
+  if (schemeModeEl) schemeModeEl.value = settings.schemeMode || 'auto';
+  const customSeedToggleEl = document.getElementById('settingCustomSeedToggle');
+  if (customSeedToggleEl) customSeedToggleEl.checked = Boolean(settings.customSeedEnabled);
+  const customSeedColorEl = document.getElementById('settingCustomSeedColor');
+  if (customSeedColorEl) customSeedColorEl.value = settings.customSeedColor || '#6750a4';
 }
 
 async function saveSettings() {
-  if (isEmergencyMode) { showToast('⚠ Read-only mode — settings cannot be saved'); return; }
+  if (store.isEmergencyMode) { showToast('⚠ Read-only mode — settings cannot be saved'); return; }
 
   settings.theme           = settings.theme || 'midnight';
   settings.hourIncrement   = parseFloat(document.getElementById('settingIncrement').value)   || 0.5;
-  settings.minHoursWarning = parseFloat(document.getElementById('settingMinHours').value)    || 7.5;
+  const parsedMinHours     = parseFloat(document.getElementById('settingMinHours').value);
+  settings.minHoursWarning = !isNaN(parsedMinHours) ? Math.min(24, Math.max(0, parsedMinHours)) : 7.5;
   settings.warningTime     = document.getElementById('settingWarningTime').value             || '16:30';
   settings.overlayPosition = document.getElementById('settingOverlayPosition').value         || 'top-right';
   const autoRotateEl = document.getElementById('settingAutoRotateTheme');
@@ -399,6 +651,12 @@ async function saveSettings() {
     document.getElementById('focusTime3').value || '16:00',
   ];
   settings.autoStart = document.getElementById('settingAutoStart').checked;
+  const schemeModeEl = document.getElementById('settingSchemeMode');
+  if (schemeModeEl) settings.schemeMode = schemeModeEl.value;
+  const customSeedToggleEl = document.getElementById('settingCustomSeedToggle');
+  if (customSeedToggleEl) settings.customSeedEnabled = customSeedToggleEl.checked;
+  const customSeedColorEl = document.getElementById('settingCustomSeedColor');
+  if (customSeedColorEl) settings.customSeedColor = customSeedColorEl.value;
   settings.projectMode = document.getElementById('settingProjectMode').checked;
   projectMode = settings.projectMode;
   document.getElementById('projectModeToggle').checked = projectMode;
@@ -410,8 +668,17 @@ async function saveSettings() {
   applyDetailedMode();
 
   store.settings = settings;
-  await invoke('save_settings', { settings });
-  showToast('Settings saved ✓');
+  try {
+    await api.saveSettings(settings);
+    // FUNC-02: Preserve/recompute active rotated theme instead of reverting to stale settings.theme
+    const activeTheme = computeRotatedThemeId(THEMES, settings);
+    applyTheme(activeTheme, false);
+    showToast('Settings saved ✓');
+  } catch (err) {
+    console.error('save_settings failed:', err);
+    showToast(`⚠ Failed to save settings: ${err}`, 5000);
+    return;
+  }
   checkHoursWarning();
   renderWeeklyCompletion();
 }
@@ -424,6 +691,7 @@ function syncProjectModeFromSettings() {
 
 // ---- View switching ----
 function switchView(viewId) {
+  if (!['timesheet', 'timesheets-view', 'settings'].includes(viewId)) return;
   document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
   document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
   document.getElementById(`view-${viewId}`).classList.add('active');
@@ -439,10 +707,11 @@ function toggleProjectMode() {
   document.getElementById('settingProjectMode').checked = projectMode;
   settings.projectMode = projectMode;
   applyProjectMode();
-  if (!isEmergencyMode) invoke('save_settings', { settings }).catch(err => console.error('save_settings failed:', err));
+  if (!store.isEmergencyMode) api.saveSettings(settings).catch(err => console.error('save_settings failed:', err));
 }
 
 function applyProjectMode() {
+  store.projectMode = projectMode;
   const timerCol = document.getElementById('timerColHeader');
   document.querySelectorAll('.timer-col-cell').forEach(c =>
     c.classList.toggle('hidden', !projectMode)
@@ -455,16 +724,15 @@ function toggleDetailedMode() {
   document.getElementById('settingDetailedMode').checked = detailedMode;
   settings.detailedMode = detailedMode;
   applyDetailedMode();
-  if (!isEmergencyMode) invoke('save_settings', { settings }).catch(err => console.error('save_settings failed:', err));
+  if (!store.isEmergencyMode) api.saveSettings(settings).catch(err => console.error('save_settings failed:', err));
 }
 
 function applyDetailedMode() {
+  store.detailedMode = detailedMode;
   document.getElementById('detailedColHeader').classList.toggle('hidden', !detailedMode);
   document.getElementById('descColHeader').classList.toggle('hidden', !detailedMode);
   document.querySelectorAll('.ticket-col-cell').forEach(c => c.classList.toggle('hidden', !detailedMode));
   document.querySelectorAll('.desc-col-cell').forEach(c => c.classList.toggle('hidden', !detailedMode));
-  const tmToggle = document.getElementById('detailedModeSidebarToggle') || document.getElementById('detailedModeHeaderToggle');
-  if (tmToggle) tmToggle.style.display = '';
 }
 
 function syncDetailedModeFromSettings() {
@@ -473,15 +741,46 @@ function syncDetailedModeFromSettings() {
   applyDetailedMode();
 }
 
+let lastModalTriggerEl = null;
+
+function restoreModalFocus() {
+  if (lastModalTriggerEl && typeof lastModalTriggerEl.focus === 'function' && document.contains(lastModalTriggerEl)) {
+    lastModalTriggerEl.focus();
+  }
+  lastModalTriggerEl = null;
+}
+
+function trapModalTabKey(e, modalEl) {
+  if (e.key !== 'Tab' || !modalEl) return;
+  const focusables = Array.from(
+    modalEl.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')
+  ).filter(el => el.offsetParent !== null);
+  if (focusables.length === 0) return;
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  if (e.shiftKey) {
+    if (document.activeElement === first || !modalEl.contains(document.activeElement)) {
+      e.preventDefault();
+      last.focus();
+    }
+  } else if (document.activeElement === last || !modalEl.contains(document.activeElement)) {
+    e.preventDefault();
+    first.focus();
+  }
+}
+
 function openDescModal(timerId) {
   const tr = document.querySelector(`tr[data-timer-id="${timerId}"]`);
   if (!tr) return;
+  lastModalTriggerEl = document.activeElement;
   activeDescTimerId = timerId;
   const btn = tr.querySelector('.desc-btn');
   const desc = btn?.dataset.desc || '';
-  document.getElementById('descModalTextarea').value = desc;
+  const textarea = document.getElementById('descModalTextarea');
+  textarea.readOnly = false;
+  textarea.value = desc;
   document.getElementById('descModal').classList.remove('hidden');
-  setTimeout(() => document.getElementById('descModalTextarea').focus(), 50);
+  setTimeout(() => textarea.focus(), 50);
 }
 
 function closeDescModal(e) {
@@ -489,6 +788,7 @@ function closeDescModal(e) {
   saveDescModal();
   document.getElementById('descModal').classList.add('hidden');
   activeDescTimerId = null;
+  restoreModalFocus();
 }
 
 function saveDescModal() {
@@ -512,51 +812,140 @@ function copyDescription() {
     const btn = document.getElementById('descCopyBtn');
     btn.textContent = '✓ Copied';
     setTimeout(() => { btn.textContent = '⧉ Copy'; }, 1500);
+  }).catch(() => {
+    showToast('⚠ Failed to copy description to clipboard');
   });
 }
 
 // ---- Sheet management ----
+function updateTimesheetViewHeader(date) {
+  const titleEl = document.getElementById('timesheetViewTitle');
+  const jumpBtn = document.getElementById('jumpTodayBtn');
+  const isToday = date === getTodayString();
+  if (titleEl) {
+    if (isToday) {
+      titleEl.textContent = "Today's Log";
+    } else {
+      const d = new Date(`${date}T12:00:00`);
+      titleEl.textContent = isNaN(d.getTime())
+        ? date
+        : d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+    }
+  }
+  if (jumpBtn) {
+    jumpBtn.classList.toggle('hidden', isToday);
+  }
+}
+
 function loadSheetForDate(date) {
+  updateTimesheetViewHeader(date);
   document.getElementById('timesheetBody').innerHTML = '';
-  rowCounter = 0;
+  // FUNC-07: Reset bulk selection bar when switching dates
+  const selectAllCheck = document.getElementById('selectAllCheck');
+  if (selectAllCheck) {
+    selectAllCheck.checked = false;
+    selectAllCheck.indeterminate = false;
+  }
+  document.getElementById('selectionActions')?.classList.add('hidden');
   const rows = sheets[date] || [];
   if (rows.length === 0) addRow();
   else rows.forEach(r => addRow(r));
   updateTotals();
+  checkHoursWarning();
   restoreTimers();
 }
 
-function saveCurrentSheet() {
-  if (isEmergencyMode) return;
-  sheets[currentDate] = collectRows();
-  invoke('save_sheets', { sheets }).catch(err => {
-    // If save fails (e.g. keychain went down mid-session), show a warning
-    // but don't lose the in-memory data
+let isSaving = false;
+let savePending = false;
+let pendingSaveWaiters = [];
+let lastSaveError = null;
+
+async function flushSheetsToDisk() {
+  if (store.isEmergencyMode) {
+    lastSaveError = 'Read-only mode';
+    return false;
+  }
+
+  if (isSaving) {
+    savePending = true;
+    return new Promise(resolve => {
+      pendingSaveWaiters.push(resolve);
+    });
+  }
+
+  isSaving = true;
+  let ok = false;
+  try {
+    do {
+      savePending = false;
+      await api.saveSheets(sheets);
+      ok = true;
+      lastSaveError = null;
+    } while (savePending && !store.isEmergencyMode);
+  } catch (err) {
+    ok = false;
+    lastSaveError = typeof err === 'string' ? err : (err?.message || String(err));
     console.error('save_sheets failed:', err);
-    if (err?.includes?.('WRITE_BLOCKED_EMERGENCY_MODE')) {
-      enterEmergencyMode({ encryptedDataExists: true });
+    showToast(`⚠ Save failed: ${lastSaveError}`, 5000);
+    if (lastSaveError.includes('WRITE_BLOCKED_EMERGENCY_MODE')) {
+      let parsedReason = lastSaveError;
+      try {
+        const parsed = JSON.parse(lastSaveError);
+        if (parsed?.message) parsedReason = parsed.message;
+      } catch { /* raw string fallback */ }
+      const isCorruption = parsedReason.toLowerCase().includes('corrupted') || parsedReason.toLowerCase().includes('unreadable');
+      enterEmergencyMode(isCorruption
+        ? { code: 'WRITE_PROTECTED', reason: parsedReason }
+        : { encryptedDataExists: true, reason: parsedReason });
     }
-  });
+  } finally {
+    isSaving = false;
+    const waiters = pendingSaveWaiters.splice(0);
+    waiters.forEach(resolve => resolve(ok));
+  }
+  return ok;
+}
+
+async function saveCurrentSheet() {
+  if (store.isEmergencyMode) return false;
+  sheets[currentDate] = collectRows();
+  store.sheets = sheets;
+  return await flushSheetsToDisk();
 }
 
 function collectRows() {
   const rows = [];
   document.querySelectorAll('#timesheetBody tr').forEach(tr => {
+    let hours = parseFloat(tr.querySelector('.hours-input')?.value) || 0;
+    hours = Math.max(0, Math.min(24, hours));
+    
+    const task = tr.querySelector('.task-input')?.value || '';
+    const ticketNum = tr.querySelector('.ticket-input')?.value || '';
+    const description = tr.querySelector('.desc-btn')?.dataset.desc || '';
+    const timerId = tr.dataset.timerId;
+    const hasActiveOrPausedTimer = Boolean(
+      timerId && timers[timerId] && (timers[timerId].running || timers[timerId].elapsed > 0)
+    );
+    
+    // Skip entirely blank rows unless a timer is active/paused on this row
+    if (hours === 0 && !task.trim() && !ticketNum.trim() && !description.trim() && !hasActiveOrPausedTimer) {
+      return;
+    }
+    
     rows.push({
-      timerId:     tr.dataset.timerId,
-      task:        tr.querySelector('.task-input')?.value || '',
-      hours:       parseFloat(tr.querySelector('.hours-input')?.value) || 0,
+      timerId,
+      task,
+      hours,
       ot:          tr.querySelector('.ot-toggle')?.classList.contains('active') || false,
-      ticketNum:   tr.querySelector('.ticket-input')?.value || '',
-      description: tr.querySelector('.desc-btn')?.dataset.desc || '',
+      ticketNum,
+      description,
     });
   });
   return rows;
 }
 
-// ---- Row management ---- (unchanged from Electron version)
+// ---- Row management ----
 function addRow(data = null, insertAfterEl = null) {
-  rowCounter++;
   const timerId = data?.timerId || generateId();
   const tbody   = document.getElementById('timesheetBody');
   const tr      = document.createElement('tr');
@@ -618,7 +1007,13 @@ function addRow(data = null, insertAfterEl = null) {
   hoursInput.step = settings.hourIncrement || 0.5;
   hoursInput.setAttribute('aria-label', 'Hours worked');
   hoursInput.addEventListener('input', () => onDataChangeDebounced());
-  hoursInput.addEventListener('blur', () => saveCurrentSheet());
+  hoursInput.addEventListener('blur', () => {
+    let clamped = parseFloat(hoursInput.value) || 0;
+    clamped = Math.min(24, Math.max(0, clamped));
+    hoursInput.value = clamped;
+    onDataChange();
+    saveCurrentSheet();
+  });
   const btnPlus = document.createElement('button');
   btnPlus.className = 'stepper-btn';
   btnPlus.setAttribute('aria-label', 'Increase hours');
@@ -745,6 +1140,12 @@ function addRow(data = null, insertAfterEl = null) {
   else tbody.appendChild(tr);
 
   if (timers[timerId]) updateTimerDisplay(timerId);
+  if (store.isEmergencyMode) {
+    tr.querySelectorAll('input, button').forEach(el => {
+      el.disabled = true;
+      el.title = 'Read-only: keychain unavailable or data write-protected';
+    });
+  }
   return tr;
 }
 
@@ -763,7 +1164,7 @@ function stepHours(timerId, dir) {
   const rawInc = parseFloat(settings.hourIncrement);
   const inc    = (!isNaN(rawInc) && rawInc > 0) ? rawInc : 0.5;
   let val      = parseFloat(input.value) || 0;
-  val = Math.max(0, Math.round((val + dir * inc) / inc) * inc);
+  val = Math.min(24, Math.max(0, Math.round((val + dir * inc) / inc) * inc));
   val = Math.round(val * 100) / 100;
   input.value = parseFloat(val.toFixed(2));
   onDataChange();
@@ -791,12 +1192,9 @@ function updateTotals() {
   regular  = Math.round(regular * 100) / 100;
   overtime = Math.round(overtime * 100) / 100;
   const total = Math.round((regular + overtime) * 100) / 100;
-  document.getElementById('regularHours').textContent      = regular.toFixed(1) + 'h';
-  document.getElementById('overtimeHours').textContent     = overtime.toFixed(1) + 'h';
-  document.getElementById('footerTotal').textContent       = total.toFixed(1) + 'h';
-  const totalDisplay = document.getElementById('totalHoursDisplay');
-  if (totalDisplay) totalDisplay.textContent = total.toFixed(1) + 'h';
-  emit('hours-updated', { total }).catch(() => {});
+  document.getElementById('regularHours').textContent      = formatHours(regular) + 'h';
+  document.getElementById('overtimeHours').textContent     = formatHours(overtime) + 'h';
+  document.getElementById('footerTotal').textContent       = formatHours(total) + 'h';
   return total;
 }
 
@@ -832,10 +1230,69 @@ function updateSelectionBar() {
   deleteBtn.textContent = isAll ? `🗑 Delete All (${checked.length})` : `🗑 Delete (${checked.length})`;
 }
 
+function extractRowSnapshot(tr) {
+  return {
+    timerId:     tr.dataset.timerId,
+    task:        tr.querySelector('.task-input')?.value || '',
+    hours:       parseFloat(tr.querySelector('.hours-input')?.value) || 0,
+    ot:          tr.querySelector('.ot-toggle')?.classList.contains('active') || false,
+    ticketNum:   tr.querySelector('.ticket-input')?.value || '',
+    description: tr.querySelector('.desc-btn')?.dataset.desc || '',
+  };
+}
+
+function restoreDeletedRows(targetDate, snapshots) {
+  if (!snapshots || snapshots.length === 0 || store.isEmergencyMode) return;
+  if (currentDate !== targetDate) {
+    const existing = Array.isArray(sheets[targetDate]) ? [...sheets[targetDate]] : [];
+    snapshots.forEach(({ index, data }) => {
+      const insertAt = Math.min(index, existing.length);
+      existing.splice(insertAt, 0, data);
+    });
+    sheets[targetDate] = existing;
+    store.sheets = sheets;
+    flushSheetsToDisk();
+    renderWeeklyCompletion();
+    showToast(`Restored ${snapshots.length} row${snapshots.length > 1 ? 's' : ''}`);
+    return;
+  }
+
+  const tbody = document.getElementById('timesheetBody');
+  // Remove auto-created empty placeholder row if it was the only row left
+  const existingRows = Array.from(tbody.querySelectorAll('tr'));
+  if (existingRows.length === 1) {
+    const only = existingRows[0];
+    const snap = extractRowSnapshot(only);
+    if (!snap.task.trim() && snap.hours === 0 && !snap.ticketNum.trim() && !snap.description.trim()) {
+      only.remove();
+    }
+  }
+
+  snapshots.forEach(({ index, data }) => {
+    const currentRows = Array.from(tbody.querySelectorAll('tr'));
+    const insertAfter = index > 0 ? currentRows[Math.min(index - 1, currentRows.length - 1)] : null;
+    if (index === 0 && currentRows.length > 0) {
+      addRow(data);
+      const newlyAdded = tbody.lastElementChild;
+      if (newlyAdded && newlyAdded !== currentRows[0]) {
+        tbody.insertBefore(newlyAdded, currentRows[0]);
+      }
+    } else {
+      addRow(data, insertAfter);
+    }
+  });
+  onDataChange();
+  saveCurrentSheet();
+  showToast(`Restored ${snapshots.length} row${snapshots.length > 1 ? 's' : ''}`);
+}
+
 function deleteCheckedRows() {
-  document.querySelectorAll('#timesheetBody .row-checkbox:checked').forEach(cb => {
-    const tr = cb.closest('tr');
-    if (tr) {
+  const allRows = Array.from(document.querySelectorAll('#timesheetBody tr'));
+  const deletedSnapshots = [];
+  allRows.forEach((tr, index) => {
+    const cb = tr.querySelector('.row-checkbox');
+    if (cb && cb.checked) {
+      deletedSnapshots.push({ index, data: extractRowSnapshot(tr) });
       const tid = tr.dataset.timerId;
       if (tid) stopTimer(tid, true);
       tr.remove();
@@ -845,30 +1302,74 @@ function deleteCheckedRows() {
   selectAllCheck.checked = false;
   selectAllCheck.indeterminate = false;
   document.getElementById('selectionActions').classList.add('hidden');
+  if (document.querySelectorAll('#timesheetBody tr').length === 0) {
+    addRow();
+  }
   onDataChange();
   saveCurrentSheet();
+  if (deletedSnapshots.length > 0) {
+    const targetDate = currentDate;
+    showToast(
+      `Deleted ${deletedSnapshots.length} row${deletedSnapshots.length > 1 ? 's' : ''}`,
+      5000,
+      { actionLabel: 'Undo', onAction: () => restoreDeletedRows(targetDate, deletedSnapshots) }
+    );
+  }
 }
 
-// ---- Row context menu ---- (unchanged)
+// ---- Row context menu ----
 function openRowMenu(e, timerId) {
   e.stopPropagation();
   const menu = document.getElementById(`row-menu-${timerId}`);
   const btn  = e.currentTarget;
   const isOpen = menu.classList.contains('open');
   closeAllMenus();
-  if (!isOpen) { menu.classList.add('open'); btn.classList.add('open'); }
+  if (!isOpen) {
+    const container = document.querySelector('.table-container');
+    if (container) {
+      const btnRect = btn.getBoundingClientRect();
+      const containerRect = container.getBoundingClientRect();
+      const shouldFlipUp = btnRect.bottom + 100 > containerRect.bottom && btnRect.top - 100 > containerRect.top;
+      menu.classList.toggle('open-upward', shouldFlipUp);
+    }
+    menu.classList.add('open');
+    btn.classList.add('open');
+  }
 }
 function closeAllMenus() {
-  document.querySelectorAll('.row-dropdown.open').forEach(m => m.classList.remove('open'));
+  document.querySelectorAll('.row-dropdown.open').forEach(m => {
+    m.classList.remove('open');
+    m.classList.remove('open-upward');
+  });
   document.querySelectorAll('.row-menu-btn.open').forEach(b => b.classList.remove('open'));
 }
 function deleteRow(timerId) {
   const tr = document.querySelector(`tr[data-timer-id="${timerId}"]`);
   if (!tr) return;
+  const allRows = Array.from(document.querySelectorAll('#timesheetBody tr'));
+  const index = allRows.indexOf(tr);
+  const snapshot = extractRowSnapshot(tr);
+  const targetDate = currentDate;
   stopTimer(timerId, true);
   tr.remove();
+  // FUNC-07: Sync selection bar & ensure at least one blank row remains
+  const remaining = document.querySelectorAll('#timesheetBody .row-checkbox');
+  const checked = document.querySelectorAll('#timesheetBody .row-checkbox:checked');
+  const selectAllCheck = document.getElementById('selectAllCheck');
+  if (selectAllCheck) {
+    selectAllCheck.indeterminate = checked.length > 0 && checked.length < remaining.length;
+    selectAllCheck.checked = checked.length === remaining.length && remaining.length > 0;
+  }
+  updateSelectionBar();
+  if (document.querySelectorAll('#timesheetBody tr').length === 0) {
+    addRow();
+  }
   onDataChange();
   saveCurrentSheet();
+  showToast('Row deleted', 5000, {
+    actionLabel: 'Undo',
+    onAction: () => restoreDeletedRows(targetDate, [{ index: Math.max(0, index), data: snapshot }]),
+  });
 }
 function duplicateRow(timerId) {
   const tr = document.querySelector(`tr[data-timer-id="${timerId}"]`);
@@ -885,23 +1386,279 @@ function duplicateRow(timerId) {
   saveCurrentSheet();
 }
 
+// ---- Live Desktop Overlay Timer Sync (DOC-01 Option A) ----
+let lastOverlayTimerKey = '';
+
+function getActiveRowTimerIds() {
+  const ids = new Set();
+  document.querySelectorAll('#timesheetBody tr[data-timer-id]').forEach(tr => {
+    if (tr.dataset.timerId) ids.add(tr.dataset.timerId);
+  });
+  const todayRows = sheets[getTodayString()];
+  if (Array.isArray(todayRows)) {
+    todayRows.forEach(r => {
+      if (r && r.timerId) ids.add(r.timerId);
+    });
+  }
+  return ids;
+}
+
+function buildOverlayTimerSnapshot() {
+  return timersModule.selectOverlayTimerSnapshot({
+    pomodoroState,
+    timers,
+    activeRowTimerIds: getActiveRowTimerIds(),
+  });
+}
+
+function syncOverlayTimerState() {
+  const payload = buildOverlayTimerSnapshot();
+  const key = `${payload.active}|${payload.running}|${payload.mode}|${payload.label}|${payload.timeStr}`;
+  if (key === lastOverlayTimerKey) return;
+  lastOverlayTimerKey = key;
+  api.updateOverlayTimer(payload).catch(() => {});
+}
+
 // ---- Timers (decoupled via timers.js) ----
 function toggleTimer(timerId) {
-  timersModule.toggleTimer(timerId, store, updateCleanSlateView);
+  timersModule.toggleTimer(timerId, store, () => syncOverlayTimerState());
+  syncOverlayTimerState();
 }
 
 function stopTimer(timerId, silent = false) {
   timersModule.stopTimer(timerId, silent, store, { onDataChange, saveCurrentSheet });
+  syncOverlayTimerState();
 }
 
 function updateTimerDisplay(timerId) {
-  timersModule.updateTimerDisplay(timerId, store, updateCleanSlateView);
+  timersModule.updateTimerDisplay(timerId, store, () => syncOverlayTimerState());
 }
 
 let cleanSlateActiveTimerId = 'new';
+let cleanSlateCustomPrefix = null; // Preserves custom [Tag] prefixes not in the 5-item dropdown
+let cleanSlateTaskSyncTimer = null;
+let pomodoroState = timersModule.createPomodoroState({}, getTodayString());
+let pomodoroIntervalId = null;
 
-function toggleCleanSlateMode() {
-  isCleanSlateMode = !isCleanSlateMode;
+function persistPomodoroState() {
+  if (store.isEmergencyMode) return;
+  const serialized = timersModule.serializePomodoroState(pomodoroState, getTodayString());
+  if (!serialized) return;
+  timers.__pomodoro = serialized;
+  store.timers = timers;
+  api.saveTimers(timers).catch(err => console.error('save_timers (pomodoro) failed:', err));
+}
+
+function getPomodoroConfigFromSettings() {
+  return {
+    workMinutes: settings.pomoWorkMinutes ?? 25,
+    shortBreakMinutes: settings.pomoShortBreakMinutes ?? 5,
+    longBreakMinutes: settings.pomoLongBreakMinutes ?? 15,
+    sessionsBeforeLongBreak: settings.pomoSessionsBeforeLongBreak ?? 4,
+    autoStartBreaks: settings.pomoAutoStartBreaks ?? false,
+    autoStartWork: settings.pomoAutoStartWork ?? false,
+    autoLogWork: settings.pomoAutoLogWork !== undefined ? settings.pomoAutoLogWork : true,
+    soundEnabled: settings.pomoSoundEnabled !== undefined ? settings.pomoSoundEnabled : true,
+  };
+}
+
+function initPomodoroFromSettings() {
+  const cfg = getPomodoroConfigFromSettings();
+  const today = getTodayString();
+  if (timers && timers.__pomodoro) {
+    pomodoroState = timersModule.hydratePomodoroState(timers.__pomodoro, cfg, today, Date.now());
+  } else {
+    pomodoroState = timersModule.createPomodoroState(cfg, today);
+  }
+  syncPomodoroConfigInputsFromState();
+  if (pomodoroState.running) {
+    startPomodoroTicker();
+  }
+  renderPomodoroUI();
+}
+
+function syncPomodoroConfigInputsFromState() {
+  const cfg = pomodoroState.config;
+  const workEl = document.getElementById('pomoWorkMinsInput');
+  const shortEl = document.getElementById('pomoShortBreakMinsInput');
+  const longEl = document.getElementById('pomoLongBreakMinsInput');
+  const cyclesEl = document.getElementById('pomoCyclesInput');
+  const autoBreaksEl = document.getElementById('pomoAutoStartBreaks');
+  const autoWorkEl = document.getElementById('pomoAutoStartWork');
+  const autoLogEl = document.getElementById('pomoAutoLogWork');
+  const soundEl = document.getElementById('pomoSoundEnabled');
+
+  if (workEl) workEl.value = cfg.workMinutes;
+  if (shortEl) shortEl.value = cfg.shortBreakMinutes;
+  if (longEl) longEl.value = cfg.longBreakMinutes;
+  if (cyclesEl) cyclesEl.value = cfg.sessionsBeforeLongBreak;
+  if (autoBreaksEl) autoBreaksEl.checked = cfg.autoStartBreaks;
+  if (autoWorkEl) autoWorkEl.checked = cfg.autoStartWork;
+  if (autoLogEl) autoLogEl.checked = cfg.autoLogWork;
+  if (soundEl) soundEl.checked = cfg.soundEnabled;
+
+  document.querySelectorAll('.pomo-preset-chip').forEach(chip => {
+    const preset = timersModule.POMODORO_PRESETS[chip.dataset.pomoPreset];
+    const isMatch = preset &&
+      preset.workMinutes === cfg.workMinutes &&
+      preset.shortBreakMinutes === cfg.shortBreakMinutes &&
+      preset.longBreakMinutes === cfg.longBreakMinutes &&
+      preset.sessionsBeforeLongBreak === cfg.sessionsBeforeLongBreak;
+    chip.classList.toggle('active', Boolean(isMatch));
+  });
+}
+
+function persistPomodoroConfigToSettings() {
+  const cfg = pomodoroState.config;
+  settings.pomoWorkMinutes = cfg.workMinutes;
+  settings.pomoShortBreakMinutes = cfg.shortBreakMinutes;
+  settings.pomoLongBreakMinutes = cfg.longBreakMinutes;
+  settings.pomoSessionsBeforeLongBreak = cfg.sessionsBeforeLongBreak;
+  settings.pomoAutoStartBreaks = cfg.autoStartBreaks;
+  settings.pomoAutoStartWork = cfg.autoStartWork;
+  settings.pomoAutoLogWork = cfg.autoLogWork;
+  settings.pomoSoundEnabled = cfg.soundEnabled;
+
+  if (!store.isEmergencyMode) {
+    store.settings = settings;
+    api.saveSettings(settings).catch(err => console.error('save_settings failed:', err));
+  }
+}
+
+function togglePomodoroConfigPanel() {
+  const panel = document.getElementById('pomoConfigPanel');
+  const btn = document.getElementById('pomoConfigToggleBtn');
+  const card = document.getElementById('pomoCard');
+  if (!panel) return;
+  const isHidden = panel.classList.toggle('hidden');
+  btn?.classList.toggle('active', !isHidden);
+  btn?.setAttribute('aria-expanded', String(!isHidden));
+  card?.classList.toggle('has-config-open', !isHidden);
+}
+
+function applyPomodoroPreset(presetId) {
+  const preset = timersModule.POMODORO_PRESETS[presetId];
+  if (!preset) return;
+  timersModule.updatePomodoroConfig(pomodoroState, {
+    workMinutes: preset.workMinutes,
+    shortBreakMinutes: preset.shortBreakMinutes,
+    longBreakMinutes: preset.longBreakMinutes,
+    sessionsBeforeLongBreak: preset.sessionsBeforeLongBreak,
+  });
+  syncPomodoroConfigInputsFromState();
+  persistPomodoroConfigToSettings();
+  persistPomodoroState();
+  renderPomodoroUI();
+  showToast(`🍅 Applied ${preset.name} preset`);
+}
+
+function onPomodoroConfigInputChanged() {
+  const newCfg = {
+    workMinutes: parseInt(document.getElementById('pomoWorkMinsInput')?.value, 10) || 25,
+    shortBreakMinutes: parseInt(document.getElementById('pomoShortBreakMinsInput')?.value, 10) || 5,
+    longBreakMinutes: parseInt(document.getElementById('pomoLongBreakMinsInput')?.value, 10) || 15,
+    sessionsBeforeLongBreak: parseInt(document.getElementById('pomoCyclesInput')?.value, 10) || 4,
+    autoStartBreaks: Boolean(document.getElementById('pomoAutoStartBreaks')?.checked),
+    autoStartWork: Boolean(document.getElementById('pomoAutoStartWork')?.checked),
+    autoLogWork: Boolean(document.getElementById('pomoAutoLogWork')?.checked),
+    soundEnabled: Boolean(document.getElementById('pomoSoundEnabled')?.checked),
+  };
+  timersModule.updatePomodoroConfig(pomodoroState, newCfg);
+  syncPomodoroConfigInputsFromState();
+  persistPomodoroConfigToSettings();
+  persistPomodoroState();
+  renderPomodoroUI();
+}
+
+function playPomodoroChime(type = 'workComplete') {
+  if (!pomodoroState.config.soundEnabled) return;
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const notes = type === 'workComplete'
+      ? [523.25, 659.25, 783.99, 1046.50] // C5 -> E5 -> G5 -> C6
+      : [659.25, 880.00];                  // E5 -> A5
+    notes.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, ctx.currentTime + i * 0.13);
+      gain.gain.setValueAtTime(0.0001, ctx.currentTime + i * 0.13);
+      gain.gain.exponentialRampToValueAtTime(0.14, ctx.currentTime + i * 0.13 + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + i * 0.13 + 0.35);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(ctx.currentTime + i * 0.13);
+      osc.stop(ctx.currentTime + i * 0.13 + 0.36);
+    });
+    setTimeout(() => {
+      if (ctx.state !== 'closed') ctx.close().catch(() => {});
+    }, 1200);
+  } catch {
+    // Ignore if Web Audio API is unavailable
+  }
+}
+
+function startPomodoroTicker() {
+  if (pomodoroIntervalId) clearInterval(pomodoroIntervalId);
+  pomodoroIntervalId = setInterval(() => tickPomodoro(), 250);
+}
+
+function stopPomodoroTicker() {
+  if (pomodoroIntervalId) {
+    clearInterval(pomodoroIntervalId);
+    pomodoroIntervalId = null;
+  }
+}
+
+function tickPomodoro() {
+  const remaining = timersModule.getPomodoroRemainingSecs(pomodoroState, Date.now());
+  if (remaining <= 0 && pomodoroState.running) {
+    onPomodoroPhaseComplete();
+    return;
+  }
+  renderPomodoroUI(remaining);
+}
+
+function onPomodoroPhaseComplete() {
+  const result = timersModule.advancePomodoroPhase(pomodoroState, true, Date.now());
+  playPomodoroChime(result.finishedPhase === 'work' ? 'workComplete' : 'breakComplete');
+
+  if (result.finishedPhase === 'work') {
+    let loggedHoursMsg = '';
+    if (pomodoroState.config.autoLogWork && result.unloggedWorkSecs > 0 && !store.isEmergencyMode) {
+      const loggedH = logPomodoroSecondsToSheet(result.unloggedWorkSecs, true);
+      if (loggedH > 0) loggedHoursMsg = ` (+${loggedH}h logged to sheet)`;
+    }
+    const nextBreakLabel = result.nextPhase === 'longBreak'
+      ? `${pomodoroState.config.longBreakMinutes}m Long Break`
+      : `${pomodoroState.config.shortBreakMinutes}m Short Break`;
+    showToast(`🍅 Focus session complete${loggedHoursMsg}! Next: ${nextBreakLabel}`, 4500);
+  } else {
+    showToast(`⚡ Break finished! Ready for Focus Session #${pomodoroState.currentSession}.`, 4000);
+  }
+
+  if (pomodoroState.running) {
+    startPomodoroTicker();
+  } else {
+    stopPomodoroTicker();
+  }
+  persistPomodoroState();
+  renderPomodoroUI();
+}
+
+function toggleCleanSlateMode(forceState = null) {
+  const target = typeof forceState === 'boolean' ? forceState : !isCleanSlateMode;
+  if (target === isCleanSlateMode) {
+    // If already in Pomodoro mode and user clicks sidebar button from another view, switch to timesheet view
+    if (target && !document.getElementById('view-timesheet')?.classList.contains('active')) {
+      switchView('timesheet');
+    }
+    return;
+  }
+  isCleanSlateMode = target;
+  store.isCleanSlateMode = isCleanSlateMode;
   const tableContainer = document.querySelector('.table-container');
   const tableFooter = document.querySelector('.table-footer');
   const weeklyCompletion = document.querySelector('.weekly-completion');
@@ -909,6 +1666,10 @@ function toggleCleanSlateMode() {
   const cleanSlateBtn = document.getElementById('cleanSlateBtn');
 
   if (isCleanSlateMode) {
+    // FUNC-04: Always switch to timesheet view so Pomodoro card is immediately visible
+    if (!document.getElementById('view-timesheet')?.classList.contains('active')) {
+      switchView('timesheet');
+    }
     tableContainer?.classList.add('hidden');
     tableFooter?.classList.add('hidden');
     weeklyCompletion?.classList.add('hidden');
@@ -916,12 +1677,15 @@ function toggleCleanSlateMode() {
     cleanSlateBtn?.classList.add('active');
     
     refreshCleanSlateTaskOptions();
+    renderPomodoroUI();
   } else {
+    flushCleanSlateTaskEdit();
     tableContainer?.classList.remove('hidden');
     tableFooter?.classList.remove('hidden');
     weeklyCompletion?.classList.remove('hidden');
     cleanSlateContainer?.classList.add('hidden');
     cleanSlateBtn?.classList.remove('active');
+    renderPomodoroUI();
   }
 }
 
@@ -929,33 +1693,37 @@ function refreshCleanSlateTaskOptions() {
   const select = document.getElementById('cleanSlateTaskSelect');
   if (!select) return;
 
+  const previousSelected = cleanSlateActiveTimerId;
   select.innerHTML = '<option value="new">+ Focus on New Unentered Work</option>';
   
   const rows = Array.from(document.querySelectorAll('#timesheetBody tr'));
   let runningTimerId = null;
+  let previousExists = false;
 
   rows.forEach((tr, index) => {
     const timerId = tr.dataset.timerId;
     const taskText = tr.querySelector('.task-input')?.value.trim();
-    if (taskText) {
+    if (taskText || timerId === previousSelected) {
       const opt = document.createElement('option');
       opt.value = timerId;
-      opt.textContent = `${index + 1}. ${taskText}`;
+      opt.textContent = `${index + 1}. ${taskText || 'Untitled Task'}`;
       select.appendChild(opt);
+      if (timerId === previousSelected) previousExists = true;
     }
     if (timerId && timers[timerId]?.running) {
       runningTimerId = timerId;
     }
   });
 
-  if (runningTimerId) {
+  if (previousExists) {
+    select.value = previousSelected;
+    cleanSlateActiveTimerId = previousSelected;
+  } else if (runningTimerId) {
     select.value = runningTimerId;
     cleanSlateActiveTimerId = runningTimerId;
-  } else if (!cleanSlateActiveTimerId || cleanSlateActiveTimerId === 'new') {
+  } else {
     select.value = 'new';
     cleanSlateActiveTimerId = 'new';
-  } else {
-    select.value = cleanSlateActiveTimerId;
   }
 
   onCleanSlateTaskSelectChange();
@@ -965,111 +1733,377 @@ function onCleanSlateTaskSelectChange() {
   const select = document.getElementById('cleanSlateTaskSelect');
   const customInput = document.getElementById('cleanSlateCustomInput');
   const projectSelect = document.getElementById('cleanSlateProjectSelect');
-  const startBtn = document.getElementById('cleanSlateStartPauseBtn');
-  const timerText = document.getElementById('cleanSlateTimerText');
   const val = select?.value || 'new';
 
   cleanSlateActiveTimerId = val;
+  cleanSlateCustomPrefix = null;
 
   if (val === 'new') {
-    if (customInput) {
-      customInput.value = '';
+    if (projectSelect) projectSelect.value = '';
+    if (customInput && !pomodoroState.running) {
       customInput.placeholder = 'What are you focusing on right now?...';
     }
-    if (startBtn) startBtn.textContent = '▶ Start Focus';
-    if (timerText) timerText.textContent = '00:00:00';
-    updateSpatialRingOffset(0);
   } else {
     const tr = document.querySelector(`tr[data-timer-id="${val}"]`);
     if (tr) {
       const rawText = tr.querySelector('.task-input')?.value || '';
       const match = rawText.match(/^\[(.*?)\]\s*(.*)$/);
       if (match) {
-        if (projectSelect) projectSelect.value = match[1] || 'General';
-        if (customInput) customInput.value = match[2] || rawText;
+        const tag = match[1] || '';
+        const hasOption = projectSelect && Array.from(projectSelect.options).some(o => o.value === tag);
+        if (hasOption) {
+          projectSelect.value = tag;
+        } else {
+          // Preserve custom [Tag] prefix not in the dropdown
+          if (projectSelect) projectSelect.value = '';
+          cleanSlateCustomPrefix = tag;
+        }
+        if (customInput) customInput.value = match[2] ?? '';
       } else {
+        if (projectSelect) projectSelect.value = '';
         if (customInput) customInput.value = rawText;
       }
     }
-    const isRunning = timers[val]?.running;
-    if (startBtn) startBtn.textContent = isRunning ? '⏸ Pause Focus' : '▶ Start Focus';
-    if (val && timers[val]) {
-      updateTimerDisplay(val);
-    } else {
-      if (timerText) timerText.textContent = '00:00:00';
-      updateSpatialRingOffset(0);
-    }
   }
+  renderPomodoroUI();
 }
 
-function cleanSlateToggleTimer() {
-  const select = document.getElementById('cleanSlateTaskSelect');
+function formatCleanSlateTaskText(rawDesc, selectedProject, preservedPrefix) {
+  const desc = (rawDesc || '').trim();
+  const tag = selectedProject || preservedPrefix || '';
+  if (!desc) return '';
+  return tag ? `[${tag}] ${desc}` : desc;
+}
+
+function applyCleanSlateTaskEditToRow(shouldSave = true) {
+  if (cleanSlateActiveTimerId === 'new') return;
+  const tr = document.querySelector(`tr[data-timer-id="${cleanSlateActiveTimerId}"]`);
+  if (!tr) return;
   const customInput = document.getElementById('cleanSlateCustomInput');
   const projectSelect = document.getElementById('cleanSlateProjectSelect');
-  let val = select?.value || 'new';
-
-  if (val === 'new') {
-    const taskDesc = customInput?.value.trim() || 'Focus Session';
-    const proj = projectSelect?.value || 'General';
-    const formattedTask = `[${proj}] ${taskDesc}`;
-
-    // Create a new row in today's sheet
-    const tr = addRow({ task: formattedTask, hours: 0, ot: false });
-    const timerId = tr.dataset.timerId;
-
-    // Start timer on this new row
-    toggleTimer(timerId);
-
-    // Refresh options and select the new timerId
-    cleanSlateActiveTimerId = timerId;
-    refreshCleanSlateTaskOptions();
-    showToast(`⚡ Started focus session for: ${taskDesc}`);
-  } else {
-    toggleTimer(val);
-    const isRunning = timers[val]?.running;
-    const startBtn = document.getElementById('cleanSlateStartPauseBtn');
-    if (startBtn) startBtn.textContent = isRunning ? '⏸ Pause Focus' : '▶ Start Focus';
+  const selectedProj = projectSelect?.value || '';
+  if (selectedProj) cleanSlateCustomPrefix = null;
+  const rawDesc = customInput?.value || '';
+  // FUNC-03: Do not overwrite with "[General] Focus Session" while user clears text to retype
+  if (!rawDesc.trim()) return;
+  const taskInput = tr.querySelector('.task-input');
+  if (taskInput) {
+    taskInput.value = formatCleanSlateTaskText(rawDesc, selectedProj, cleanSlateCustomPrefix);
+    onDataChangeDebounced();
+    if (shouldSave) saveCurrentSheet();
   }
 }
 
-function cleanSlateLogFocus() {
+function syncCleanSlateTaskEditToRowDebounced() {
+  applyCleanSlateTaskEditToRow(false);
+  clearTimeout(cleanSlateTaskSyncTimer);
+  cleanSlateTaskSyncTimer = setTimeout(() => {
+    applyCleanSlateTaskEditToRow(true);
+  }, 300);
+}
+
+function flushCleanSlateTaskEdit() {
+  clearTimeout(cleanSlateTaskSyncTimer);
+  cleanSlateTaskSyncTimer = null;
+  applyCleanSlateTaskEditToRow(true);
+}
+
+function ensureActiveFocusTaskRow() {
   const select = document.getElementById('cleanSlateTaskSelect');
   const customInput = document.getElementById('cleanSlateCustomInput');
   const projectSelect = document.getElementById('cleanSlateProjectSelect');
   const val = select?.value || 'new';
 
-  if (val === 'new') {
-    const taskDesc = customInput?.value.trim() || 'Focus Session';
-    const proj = projectSelect?.value || 'General';
-    const formattedTask = `[${proj}] ${taskDesc}`;
+  if (val !== 'new') {
+    const existingTr = document.querySelector(`tr[data-timer-id="${val}"]`);
+    if (existingTr) return existingTr;
+  }
 
-    addRow({ task: formattedTask, hours: 0.5, ot: false });
-    saveCurrentSheet();
-    showToast('✓ Logged 0.5h to new focus task');
-    refreshCleanSlateTaskOptions();
+  const taskDesc = customInput?.value.trim() || 'Focus Session';
+  const proj = projectSelect?.value || '';
+  const formattedTask = formatCleanSlateTaskText(taskDesc, proj, cleanSlateCustomPrefix) || 'Focus Session';
+
+  // Reuse a single empty row if today's sheet only has the default blank row
+  const allRows = Array.from(document.querySelectorAll('#timesheetBody tr'));
+  let targetTr = null;
+  if (allRows.length === 1) {
+    const firstTr = allRows[0];
+    const firstTask = firstTr.querySelector('.task-input')?.value.trim() || '';
+    const firstHours = parseFloat(firstTr.querySelector('.hours-input')?.value) || 0;
+    if (!firstTask && firstHours === 0) {
+      const input = firstTr.querySelector('.task-input');
+      if (input) input.value = formattedTask;
+      targetTr = firstTr;
+    }
+  }
+  if (!targetTr) {
+    targetTr = addRow({ task: formattedTask, hours: 0, ot: false });
+  }
+
+  const timerId = targetTr.dataset.timerId;
+  cleanSlateActiveTimerId = timerId;
+  onDataChange();
+  saveCurrentSheet();
+  refreshCleanSlateTaskOptions();
+  return targetTr;
+}
+
+function cleanSlateToggleTimer() {
+  if (store.isEmergencyMode) return;
+
+  const wasRunning = pomodoroState.running;
+  if (!wasRunning && pomodoroState.phase === 'work' && currentDate === getTodayString()) {
+    const select = document.getElementById('cleanSlateTaskSelect');
+    if ((select?.value || 'new') === 'new') {
+      ensureActiveFocusTaskRow();
+    }
+  }
+
+  timersModule.startPausePomodoro(pomodoroState, Date.now());
+  if (pomodoroState.running) {
+    startPomodoroTicker();
+    const phaseLabel = timersModule.POMODORO_PHASES[pomodoroState.phase]?.label || 'Focus';
+    showToast(`▶ ${phaseLabel} timer running`);
   } else {
-    stepHours(val, 1);
+    stopPomodoroTicker();
+    showToast(`⏸ Timer paused`);
+  }
+  persistPomodoroState();
+  renderPomodoroUI();
+}
+
+function onPomodoroReset() {
+  timersModule.resetPomodoroPhase(pomodoroState);
+  stopPomodoroTicker();
+  persistPomodoroState();
+  renderPomodoroUI();
+  showToast('↺ Pomodoro phase reset');
+}
+
+function onPomodoroSkip() {
+  const result = timersModule.advancePomodoroPhase(pomodoroState, false, Date.now());
+  stopPomodoroTicker();
+  persistPomodoroState();
+  renderPomodoroUI();
+  const nextLabel = timersModule.POMODORO_PHASES[result.nextPhase]?.label || 'Next Phase';
+  showToast(`⏭ Skipped to ${nextLabel}`);
+}
+
+function onPomodoroPhaseTabClick(targetPhase) {
+  if (!targetPhase || targetPhase === pomodoroState.phase) return;
+  timersModule.switchPomodoroPhase(pomodoroState, targetPhase);
+  stopPomodoroTicker();
+  persistPomodoroState();
+  renderPomodoroUI();
+}
+
+function logPomodoroSecondsToSheet(focusSecs, isAuto = false) {
+  if (store.isEmergencyMode) return 0;
+  const secs = Math.max(0, Number(focusSecs) || 0);
+  if (secs <= 0) return 0;
+
+  const roundedHours = timersModule.calculatePomodoroLogHours(secs, settings.hourIncrement);
+  const today = getTodayString();
+
+  // FUNC-03: Always log Pomodoro focus time to TODAY's sheet, even if viewing a historical date
+  if (currentDate === today) {
+    const tr = ensureActiveFocusTaskRow();
+    if (!tr) return 0;
+    const input = tr.querySelector('.hours-input');
+    if (input) {
+      const existing = parseFloat(input.value) || 0;
+      const clamped = Math.min(24, Math.max(0, Math.round((existing + roundedHours) * 100) / 100));
+      input.value = parseFloat(clamped.toFixed(2));
+    }
+    onDataChange();
     saveCurrentSheet();
-    showToast('✓ Logged 0.5h to task');
+  } else {
+    const customInput = document.getElementById('cleanSlateCustomInput');
+    const projectSelect = document.getElementById('cleanSlateProjectSelect');
+    const formattedTask = formatCleanSlateTaskText(
+      customInput?.value.trim() || 'Focus Session',
+      projectSelect?.value || '',
+      cleanSlateCustomPrefix
+    ) || 'Focus Session';
+    if (!sheets[today]) sheets[today] = [];
+    const existingRow = sheets[today].find(r => r.task === formattedTask);
+    if (existingRow) {
+      existingRow.hours = Math.min(24, Math.max(0, Math.round(((parseFloat(existingRow.hours) || 0) + roundedHours) * 100) / 100));
+    } else {
+      sheets[today].push({
+        timerId: generateId(),
+        task: formattedTask,
+        hours: roundedHours,
+        ot: false,
+        ticketNum: '',
+        description: '',
+      });
+    }
+    store.sheets = sheets;
+    flushSheetsToDisk();
+    renderWeeklyCompletion();
+    checkHoursWarning();
+  }
+
+  if (!isAuto) {
+    const mins = Math.max(1, Math.round(secs / 60));
+    showToast(`✓ Logged ${formatHours(roundedHours)}h (${mins}m focus) to today's sheet`);
+  }
+  return roundedHours;
+}
+
+function cleanSlateLogFocus() {
+  if (store.isEmergencyMode) return;
+  const now = Date.now();
+  const unloggedSecs = timersModule.getPomodoroUnloggedWorkSecs(pomodoroState, now);
+
+  if (pomodoroState.phase === 'work' && unloggedSecs > 0) {
+    pomodoroState.loggedWorkSecsInPhase = (pomodoroState.loggedWorkSecsInPhase || 0) + unloggedSecs;
+    pomodoroState.totalFocusSecsToday = (pomodoroState.totalFocusSecsToday || 0) + unloggedSecs;
+    logPomodoroSecondsToSheet(unloggedSecs, false);
+    persistPomodoroState();
+    renderPomodoroUI();
+  } else {
+    // FUNC-03: Never silently log phantom unworked blocks when unloggedSecs === 0
+    showToast('No unlogged focus time yet — run a Focus session first', 3000);
   }
 }
 
-function updateCleanSlateView(timerId, secs, timeStr) {
-  if (!isCleanSlateMode) return;
-  const select = document.getElementById('cleanSlateTaskSelect');
-  if (select?.value !== timerId) return;
+function renderPomodoroUI(overrideRemainingSecs = null) {
+  const remaining = overrideRemainingSecs !== null
+    ? overrideRemainingSecs
+    : timersModule.getPomodoroRemainingSecs(pomodoroState, Date.now());
+  const timeStr = timersModule.formatPomodoroTime(remaining);
+  const cfg = pomodoroState.config;
+  const phaseInfo = timersModule.POMODORO_PHASES[pomodoroState.phase] || timersModule.POMODORO_PHASES.work;
 
-  const cleanSlateTimerText = document.getElementById('cleanSlateTimerText');
-  if (cleanSlateTimerText) cleanSlateTimerText.textContent = timeStr;
-  updateSpatialRingOffset(secs);
+  // Card phase attribute for M3 phase-specific accent styling
+  const pomoCard = document.getElementById('pomoCard');
+  if (pomoCard) {
+    pomoCard.setAttribute('data-pomo-phase', pomodoroState.phase);
+    pomoCard.classList.toggle('is-running', pomodoroState.running);
+  }
+
+  // Header tag & cycle badge
+  const phaseTag = document.getElementById('cleanSlatePhaseTag');
+  if (phaseTag) phaseTag.textContent = phaseInfo.badge;
+
+  const cycleBadge = document.getElementById('pomoCycleBadge');
+  if (cycleBadge) {
+    cycleBadge.textContent = `Session ${pomodoroState.currentSession} of ${cfg.sessionsBeforeLongBreak}`;
+  }
+
+  // Phase tabs
+  const tabWorkMins = document.getElementById('pomoTabWorkMins');
+  const tabShortMins = document.getElementById('pomoTabShortMins');
+  const tabLongMins = document.getElementById('pomoTabLongMins');
+  if (tabWorkMins) tabWorkMins.textContent = `${cfg.workMinutes}m`;
+  if (tabShortMins) tabShortMins.textContent = `${cfg.shortBreakMinutes}m`;
+  if (tabLongMins) tabLongMins.textContent = `${cfg.longBreakMinutes}m`;
+
+  document.querySelectorAll('.pomo-phase-tab').forEach(tab => {
+    const isActive = tab.dataset.pomoPhase === pomodoroState.phase;
+    tab.classList.toggle('active', isActive);
+    tab.setAttribute('aria-selected', isActive ? 'true' : 'false');
+  });
+
+  // Ring countdown text & sublabel
+  const timerText = document.getElementById('cleanSlateTimerText');
+  if (timerText) timerText.textContent = timeStr;
+
+  const sublabel = document.getElementById('pomoPhaseSublabel');
+  if (sublabel) {
+    if (pomodoroState.running) {
+      sublabel.textContent = pomodoroState.phase === 'work'
+        ? `FOCUSING • #${pomodoroState.currentSession}`
+        : phaseInfo.label.toUpperCase();
+    } else if (remaining < pomodoroState.durationSecs && remaining > 0) {
+      sublabel.textContent = 'PAUSED';
+    } else {
+      sublabel.textContent = pomodoroState.phase === 'work'
+        ? 'READY TO FOCUS'
+        : `READY • ${phaseInfo.label.toUpperCase()}`;
+    }
+  }
+
+  // Expressive SVG Progress Ring
+  updateSpatialRingOffset(remaining, pomodoroState.durationSecs);
+
+  // Start / Pause button label
+  const startBtn = document.getElementById('cleanSlateStartPauseBtn');
+  if (startBtn) {
+    if (pomodoroState.running) {
+      startBtn.textContent = `⏸ Pause ${phaseInfo.label}`;
+    } else if (remaining < pomodoroState.durationSecs && remaining > 0) {
+      startBtn.textContent = `▶ Resume ${phaseInfo.label}`;
+    } else {
+      startBtn.textContent = `▶ Start ${phaseInfo.label}`;
+    }
+  }
+
+  // Session dots
+  const dotsContainer = document.getElementById('pomoSessionDots');
+  if (dotsContainer) {
+    dotsContainer.innerHTML = '';
+    for (let i = 1; i <= cfg.sessionsBeforeLongBreak; i++) {
+      const dot = document.createElement('span');
+      const isCompletedInCycle = i < pomodoroState.currentSession ||
+        (i === pomodoroState.currentSession && pomodoroState.phase !== 'work');
+      const isCurrent = i === pomodoroState.currentSession && pomodoroState.phase === 'work';
+      dot.className = `pomo-session-dot${isCompletedInCycle ? ' completed' : ''}${isCurrent ? ' current' : ''}`;
+      dot.title = `Session ${i} of ${cfg.sessionsBeforeLongBreak}`;
+      dotsContainer.appendChild(dot);
+    }
+  }
+
+  // Footer statistics
+  const completedEl = document.getElementById('pomoCompletedCount');
+  if (completedEl) completedEl.textContent = String(pomodoroState.completedSessions || 0);
+
+  const totalFocusEl = document.getElementById('pomoTotalFocusTime');
+  if (totalFocusEl) {
+    const unlogged = timersModule.getPomodoroUnloggedWorkSecs(pomodoroState, Date.now());
+    const totalMins = Math.floor(((pomodoroState.totalFocusSecsToday || 0) + unlogged) / 60);
+    if (totalMins >= 60) {
+      const h = Math.floor(totalMins / 60);
+      const m = totalMins % 60;
+      totalFocusEl.textContent = m > 0 ? `${h}h ${m}m` : `${h}h`;
+    } else {
+      totalFocusEl.textContent = `${totalMins}m`;
+    }
+  }
+
+  const nextPhaseEl = document.getElementById('pomoNextPhaseLabel');
+  if (nextPhaseEl) {
+    if (pomodoroState.phase === 'work') {
+      const isLongNext = pomodoroState.currentSession >= cfg.sessionsBeforeLongBreak;
+      nextPhaseEl.textContent = isLongNext
+        ? `Next: ${cfg.longBreakMinutes}m Long Break`
+        : `Next: ${cfg.shortBreakMinutes}m Short Break`;
+    } else {
+      nextPhaseEl.textContent = `Next: ${cfg.workMinutes}m Focus`;
+    }
+  }
+
+  // Update sidebar Pomodoro button with live countdown when running or paused mid-phase
+  const cleanSlateBtn = document.getElementById('cleanSlateBtn');
+  if (cleanSlateBtn) {
+    const icon = pomodoroState.phase === 'work' ? '🍅' : (pomodoroState.phase === 'shortBreak' ? '☕' : '🌿');
+    if (pomodoroState.running || remaining < pomodoroState.durationSecs) {
+      cleanSlateBtn.innerHTML = `<span>${icon} ${timeStr}</span>`;
+    } else {
+      cleanSlateBtn.innerHTML = `<span>🍅 Pomodoro</span>`;
+    }
+  }
+
+  // Sync live desktop overlay pill state
+  syncOverlayTimerState();
 }
 
-function updateSpatialRingOffset(secs) {
+function updateSpatialRingOffset(remainingSecs, durationSecs = pomodoroState.durationSecs) {
   const spatialRingProgress = document.getElementById('spatialRingProgress');
   if (spatialRingProgress) {
-    const period = 1800; // 30 minute cycle ring
-    const progress = (secs % period) / period;
-    const offset = 326.72 * (1 - progress);
+    const offset = timersModule.calculatePomodoroRingOffset(remainingSecs, durationSecs, 326.72);
     spatialRingProgress.style.strokeDashoffset = offset;
   }
 }
@@ -1077,14 +2111,19 @@ function updateSpatialRingOffset(secs) {
 
 
 function restoreTimers() {
-  timersModule.restoreTimers(store, updateCleanSlateView);
+  timersModule.restoreTimers(store, () => syncOverlayTimerState());
+  syncOverlayTimerState();
 }
 
 
 
 async function exportCSV() {
-  saveCurrentSheet();
+  await saveCurrentSheet();
   const rows    = collectRows();
+  if (rows.length === 0) {
+    showToast('No logged tasks to export for this date');
+    return;
+  }
   const [y, m, d] = currentDate.split('-');
   const dateStr = `${y}-${m}-${d}`;
 
@@ -1098,13 +2137,11 @@ async function exportCSV() {
 
   const lines = [headers.join(',')];
   rows.forEach(r => {
-    // Initialize the row structure matching the header count/order
     const cols = [];
     cols.push(sanitizeCsvCell(r.task));
     cols.push(r.hours);
     cols.push(r.ot ? 'Yes' : 'No');
 
-    // Dynamically add ticket and description columns in the correct order
     if (hasTicket) {
       cols.push(sanitizeCsvCell(r.ticketNum));
     }
@@ -1114,10 +2151,14 @@ async function exportCSV() {
     lines.push(cols.join(','));
   });
 
-  const result = await invoke('export_csv', {
-    payload: { content: lines.join('\n'), date: dateStr }
-  });
-  if (result.success) showToast(`Exported ✓`);
+  const contentWithBOM = '\uFEFF' + lines.join('\r\n');
+  try {
+    const result = await api.exportCsv({ content: contentWithBOM, date: dateStr });
+    if (result?.success) showToast(`Exported ✓`);
+  } catch (err) {
+    console.error('export_csv failed:', err);
+    showToast(`⚠ Export failed: ${err?.message || err}`, 5000);
+  }
 }
 
 // ---- Date Range Timesheet Viewer ----
@@ -1126,47 +2167,27 @@ function initDateRangeViewer() {
   const toEl = document.getElementById('rangeToDate');
   if (!fromEl || !toEl) return;
 
-  const today = new Date();
-  const monday = getMondayDate(today);
-  const sunday = getSundayDate(today);
-
-  if (!fromEl.value) fromEl.value = formatDateForInput(monday);
-  if (!toEl.value) toEl.value = formatDateForInput(sunday);
+  const todayStr = getTodayString();
+  if (!fromEl.value) fromEl.value = getWeekMonday(todayStr);
+  if (!toEl.value) toEl.value = getWeekSunday(todayStr);
 
   renderDateRangeTimesheets();
-}
-
-function getMondayDate(d) {
-  const date = new Date(d);
-  const day = date.getDay();
-  const diff = date.getDate() - day + (day === 0 ? -6 : 1);
-  return new Date(date.setDate(diff));
-}
-
-function getSundayDate(d) {
-  const monday = getMondayDate(d);
-  const sunday = new Date(monday);
-  sunday.setDate(monday.getDate() + 6);
-  return sunday;
-}
-
-function formatDateForInput(d) {
-  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
 }
 
 function setRangePreset(preset) {
   const fromEl = document.getElementById('rangeFromDate');
   const toEl = document.getElementById('rangeToDate');
-  const today = new Date();
+  const todayStr = getTodayString();
+  const today = new Date(todayStr + 'T12:00:00');
 
   if (preset === 'this-week') {
-    fromEl.value = formatDateForInput(getMondayDate(today));
-    toEl.value = formatDateForInput(getSundayDate(today));
+    fromEl.value = getWeekMonday(todayStr);
+    toEl.value = getWeekSunday(todayStr);
   } else if (preset === 'this-month') {
-    const firstDay = new Date(today.getFullYear(), today.getMonth(), 1);
-    const lastDay = new Date(today.getFullYear(), today.getMonth() + 1, 0);
-    fromEl.value = formatDateForInput(firstDay);
-    toEl.value = formatDateForInput(lastDay);
+    const firstDay = new Date(today.getFullYear(), today.getMonth(), 1, 12);
+    const lastDay = new Date(today.getFullYear(), today.getMonth() + 1, 0, 12);
+    fromEl.value = formatDate(firstDay);
+    toEl.value = formatDate(lastDay);
   }
   renderDateRangeTimesheets();
 }
@@ -1186,19 +2207,35 @@ function renderDateRangeTimesheets() {
     return;
   }
 
-  const fromDate = new Date(fromStr + 'T00:00:00');
-  const toDate = new Date(toStr + 'T23:59:59');
+  // FUNC-05: Parse all dates at fixed noon (T12:00:00) to avoid DST boundary drift
+  const spanDays = diffDaysInclusive(fromStr, toStr);
+  if (Number.isNaN(spanDays)) {
+    container.innerHTML = `<div class="empty-state"><p>Invalid date range selected.</p></div>`;
+    return;
+  }
+
+  if (spanDays < 1) {
+    container.innerHTML = `<div class="empty-state"><p>Start date must be on or before end date.</p></div>`;
+    return;
+  }
+
+  // Prevent browser hangs on massive ranges
+  if (spanDays > 366) {
+    container.innerHTML = `<div class="empty-state"><p>Date range too large. Maximum is 366 days.</p></div>`;
+    return;
+  }
 
   let totalHours = 0;
   let totalOT = 0;
   let daysCount = 0;
   const activeDays = [];
 
-  // Iterate dates
-  const curr = new Date(fromDate);
-  while (curr <= toDate) {
-    const dateStr = formatDateForInput(curr);
-    const dayRows = (sheets[dateStr] || []).filter(r => (r.task || '').trim().length > 0 || r.hours > 0);
+  // Iterate dates safely at fixed noon
+  for (let i = 0; i < spanDays; i++) {
+    const dateStr = shiftDateStr(fromStr, i);
+    const dayRows = (sheets[dateStr] || []).filter(
+      r => (r.task || '').trim().length > 0 || (parseFloat(r.hours) || 0) > 0 || (r.ticketNum || '').trim().length > 0 || (r.description || '').trim().length > 0
+    );
     if (dayRows.length > 0) {
       let dayReg = 0;
       let dayOT = 0;
@@ -1212,21 +2249,23 @@ function renderDateRangeTimesheets() {
       daysCount++;
       activeDays.push({
         dateStr,
-        dateObj: new Date(curr),
+        dateObj: new Date(dateStr + 'T12:00:00'),
         rows: dayRows,
         regHours: dayReg,
         otHours: dayOT,
         totalHours: dayReg + dayOT
       });
     }
-    curr.setDate(curr.getDate() + 1);
   }
+
+  const restDays = Math.max(0, spanDays - daysCount);
 
   if (activeDays.length === 0) {
     container.innerHTML = `
       <div class="empty-state">
-        <span class="empty-icon">🗓️</span>
-        <p>No timesheets logged between ${escHtml(fromStr)} and ${escHtml(toStr)}</p>
+        <span class="empty-icon">🌿</span>
+        <p>Rest &amp; Recharge — no work logged between ${escHtml(fromStr)} and ${escHtml(toStr)}</p>
+        <p class="empty-sub">Every unlogged day is a guilt-free rest period.</p>
       </div>`;
     return;
   }
@@ -1238,16 +2277,20 @@ function renderDateRangeTimesheets() {
         <span class="range-stat-val">${daysCount} days</span>
       </div>
       <div class="range-summary-stat">
+        <span class="range-stat-label">Rest &amp; Recharge</span>
+        <span class="range-stat-val">${restDays} days</span>
+      </div>
+      <div class="range-summary-stat">
         <span class="range-stat-label">Regular Hours</span>
-        <span class="range-stat-val">${(totalHours - totalOT).toFixed(1)}h</span>
+        <span class="range-stat-val">${formatHours(totalHours - totalOT)}h</span>
       </div>
       <div class="range-summary-stat">
         <span class="range-stat-label">Overtime Hours</span>
-        <span class="range-stat-val" style="color:var(--ot);">${totalOT.toFixed(1)}h</span>
+        <span class="range-stat-val range-stat-ot">${formatHours(totalOT)}h</span>
       </div>
       <div class="range-summary-stat">
         <span class="range-stat-label">Total Range Hours</span>
-        <span class="range-stat-val">${totalHours.toFixed(1)}h</span>
+        <span class="range-stat-val">${formatHours(totalHours)}h</span>
       </div>
     </div>`;
 
@@ -1260,9 +2303,9 @@ function renderDateRangeTimesheets() {
             <span>📅 ${dayName}</span>
           </div>
           <div class="range-day-badges">
-            <span class="range-badge total">${day.totalHours.toFixed(1)}h Total</span>
-            ${day.otHours > 0 ? `<span class="range-badge ot">${day.otHours.toFixed(1)}h OT</span>` : ''}
-            <button class="btn-secondary jump-to-date-btn" data-date="${day.dateStr}" style="padding: 3px 8px; font-size: 11px; margin-left: 6px;">
+            <span class="range-badge total">${formatHours(day.totalHours)}h Total</span>
+            ${day.otHours > 0 ? `<span class="range-badge ot">${formatHours(day.otHours)}h OT</span>` : ''}
+            <button class="btn-secondary jump-to-date-btn" data-date="${day.dateStr}">
               Edit Date ↵
             </button>
           </div>
@@ -1272,11 +2315,11 @@ function renderDateRangeTimesheets() {
           <thead>
             <tr>
               <th>Task</th>
-              <th style="width:70px;">Hours</th>
-              <th style="width:50px;">OT</th>
-              <th style="width:100px;">Ticket #</th>
-              <th style="width:90px;text-align:center;">Description</th>
-              <th style="width:65px;text-align:center;">Action</th>
+              <th class="range-col-hours">Hours</th>
+              <th class="range-col-ot">OT</th>
+              <th class="range-col-ticket">Ticket #</th>
+              <th class="range-col-desc">Description</th>
+              <th class="range-col-action">Action</th>
             </tr>
           </thead>
           <tbody>`;
@@ -1285,15 +2328,15 @@ function renderDateRangeTimesheets() {
       const hasDesc = (r.description || '').trim().length > 0;
       html += `
         <tr>
-          <td style="font-weight:500;">${escHtml(r.task || '')}</td>
-          <td style="font-family:var(--font-mono);">${r.hours || 0}</td>
-          <td>${r.ot ? '<span style="color:var(--ot);font-weight:600;">Yes</span>' : 'No'}</td>
-          <td style="font-family:var(--font-mono);">${escHtml(r.ticketNum || '')}</td>
-          <td style="text-align:center;">
-            ${hasDesc ? `<button class="desc-btn has-desc open-range-desc-btn" data-desc="${escHtml(r.description)}" title="View Description" style="margin: 0 auto;">📝</button>` : '<span style="color:var(--text-3); font-size:11px;">—</span>'}
+          <td class="range-cell-task">${escHtml(r.task || '')}</td>
+          <td class="range-cell-mono">${formatHours(r.hours || 0)}</td>
+          <td>${r.ot ? '<span class="range-cell-ot">Yes</span>' : 'No'}</td>
+          <td class="range-cell-mono">${escHtml(r.ticketNum || '')}</td>
+          <td class="range-cell-center">
+            ${hasDesc ? `<button class="desc-btn has-desc open-range-desc-btn" data-desc="${escHtml(r.description)}" title="View Description">📝</button>` : '<span class="range-cell-empty">—</span>'}
           </td>
-          <td style="text-align:center;">
-            <button class="btn-secondary range-copy-task-btn" data-task="${escHtml(r.task || '')}" style="padding: 3px 8px; font-size: 11px;">Copy</button>
+          <td class="range-cell-center">
+            <button class="btn-secondary range-copy-task-btn" data-task="${escHtml(r.task || '')}">Copy</button>
           </td>
         </tr>`;
     });
@@ -1306,13 +2349,16 @@ function renderDateRangeTimesheets() {
 
   container.innerHTML = html;
 
-  // Bind Jump to Date buttons
+  // Bind Jump to Date buttons (FUNC-04 & FUNC-09: save current sheet & exit Pomodoro mode)
   container.querySelectorAll('.jump-to-date-btn').forEach(btn => {
     btn.addEventListener('click', () => {
+      saveCurrentSheet();
       const date = btn.dataset.date;
       currentDate = date;
+      store.currentDate = currentDate;
       document.getElementById('selectedDate').value = date;
       loadSheetForDate(date);
+      if (isCleanSlateMode) toggleCleanSlateMode(false);
       switchView('timesheet');
     });
   });
@@ -1320,10 +2366,13 @@ function renderDateRangeTimesheets() {
   // Bind Description View buttons
   container.querySelectorAll('.open-range-desc-btn').forEach(btn => {
     btn.addEventListener('click', () => {
+      lastModalTriggerEl = btn;
       activeDescTimerId = null;
-      document.getElementById('descModalTextarea').value = btn.dataset.desc || '';
+      const textarea = document.getElementById('descModalTextarea');
+      textarea.readOnly = true;
+      textarea.value = btn.dataset.desc || '';
       document.getElementById('descModal').classList.remove('hidden');
-      setTimeout(() => document.getElementById('descModalTextarea').focus(), 50);
+      setTimeout(() => textarea.focus(), 50);
     });
   });
 
@@ -1335,102 +2384,30 @@ function renderDateRangeTimesheets() {
         const orig = btn.textContent;
         btn.textContent = '✓ Copied';
         setTimeout(() => { btn.textContent = orig; }, 1500);
+      }).catch(() => {
+        showToast('⚠ Failed to copy task to clipboard');
       });
     });
   });
 }
 
-function showImportedDesc(btn, text) {
-  document.getElementById('descModalTextarea').value = text;
-  document.getElementById('descModal').classList.remove('hidden');
-  // read-only context — save on close won't write back since activeDescTimerId is null
-  activeDescTimerId = null;
-}
-
-function parseCSV(text) {
-  const rows = [];
-  let currentRow = [];
-  let currentField = '';
-  let inQuote = false;
-
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    const next = text[i + 1];
-
-    if (c === '"') {
-      if (inQuote && next === '"') {
-        currentField += '"';
-        i++; // Skip next quote
-      } else {
-        inQuote = !inQuote;
-      }
-    } else if (c === ',' && !inQuote) {
-      currentRow.push(currentField);
-      currentField = '';
-    } else if ((c === '\n' || c === '\r') && !inQuote) {
-      if (c === '\r' && next === '\n') i++;
-      currentRow.push(currentField);
-      if (currentRow.length > 0) rows.push(currentRow);
-      currentRow = [];
-      currentField = '';
-    } else {
-      currentField += c;
-    }
-  }
-  // Flush remaining data
-  if (currentField !== '' || currentRow.length > 0) {
-    currentRow.push(currentField);
-    rows.push(currentRow);
-  }
-
-  if (rows.length < 2) return [];
-
-  const headers = rows[0].map(h => h.trim().replace(/^"|"$/g, '').toLowerCase());
-  return rows.slice(1).map(cols => {
-    const row = {};
-    headers.forEach((h, i) => {
-      const val = (cols[i] || '').trim().replace(/^"|"$/g, '');
-      if      (h === 'task')                                               row.task        = val;
-      else if (h === 'hours')                                              row.hours       = parseFloat(val) || 0;
-      else if (h === 'overtime' || h === 'ot')                             row.ot          = (val.toLowerCase() === 'yes' || val.toLowerCase() === 'true' || val === '1');
-      else if (h === 'ticket #' || h === 'ticket number' || h === 'ticket') row.ticketNum  = val;
-      else if (h === 'description' || h === 'desc')                        row.description = val;
-    });
-    return row;
-  });
-}
-
-function copyTaskText(btn, text) {
-  navigator.clipboard.writeText(text).then(() => {
-    btn.textContent = 'Copied!';
-    btn.classList.add('copied');
-    setTimeout(() => { btn.textContent = 'Copy'; btn.classList.remove('copied'); }, 1500);
-  });
-}
-
 // ---- Hours Warning ----
-function setupHoursWarning() {
-  // check-hours-warning is now wired via listen() in setupEventListeners()
-  setInterval(() => {
-    if (currentDate === getTodayString()) checkHoursWarning();
-  }, 60000);
-}
+let isWarningBannerActive = false;
 
 function checkHoursWarning() {
-  if (currentDate !== getTodayString()) return;
+  const today = getTodayString();
   const now = new Date();
   const [wh, wm]    = (settings.warningTime || '16:30').split(':').map(Number);
   const warningMins = wh * 60 + wm;
   const currentMins = now.getHours() * 60 + now.getMinutes();
   if (currentMins < warningMins) { hideBanner(); return; }
-  const total    = updateTotals();
-  const minHours = settings.minHoursWarning || 7.5;
+  // FUNC-06: Always evaluate today's hours (live DOM when viewing today, saved sheets[today] otherwise)
+  const total    = currentDate === today ? updateTotals() : getDayHours(today);
+  const minHours = settings.minHoursWarning ?? 7.5;
   if (total < minHours) {
     showBanner(total, minHours);
-    invoke('set_always_on_top', { value: true }).catch(() => {});
   } else {
     hideBanner();
-    invoke('set_always_on_top', { value: false }).catch(() => {});
   }
 }
 
@@ -1438,17 +2415,24 @@ function showBanner(current, required) {
   const banner  = document.getElementById('hoursWarningBanner');
   const reqText = banner.querySelector('.banner-text');
   if (reqText) {
-    reqText.innerHTML = `Daily tracking status: <strong id="bannerCurrentHours">${current.toFixed(1)}</strong>h logged towards <strong id="bannerTargetHours">${required}</strong>h target`;
+    reqText.innerHTML = `Daily tracking status: <strong id="bannerCurrentHours">${formatHours(current)}</strong>h logged towards <strong id="bannerTargetHours">${formatHours(required)}</strong>h target`;
   }
   banner.classList.remove('hidden');
-  invoke('set_warning_active', { active: true }).catch(() => {});
-  emit('warning-active').catch(() => {});
+  
+  if (!isWarningBannerActive) {
+    isWarningBannerActive = true;
+    api.setWarningActive(true).catch(() => {});
+    api.emitEvent('warning-active').catch(() => {});
+  }
 }
 
 function hideBanner() {
   document.getElementById('hoursWarningBanner').classList.add('hidden');
-  invoke('set_warning_active', { active: false }).catch(() => {});
-  invoke('set_always_on_top', { value: false }).catch(() => {});
+  if (isWarningBannerActive) {
+    isWarningBannerActive = false;
+    api.setWarningActive(false).catch(() => {});
+    api.setAlwaysOnTop(false).catch(() => {});
+  }
 }
 
 // ---- Keyboard shortcuts & Modal ----
@@ -1457,10 +2441,15 @@ function toggleShortcutsModal(show) {
   if (!modal) return;
   const isHidden = modal.classList.contains('hidden');
   const shouldShow = typeof show === 'boolean' ? show : isHidden;
+  if (shouldShow && isHidden) {
+    lastModalTriggerEl = document.activeElement;
+  }
   modal.classList.toggle('hidden', !shouldShow);
   if (shouldShow) {
     const closeBtn = document.getElementById('shortcutsCloseBtn');
     if (closeBtn) closeBtn.focus();
+  } else if (!isHidden) {
+    restoreModalFocus();
   }
 }
 
@@ -1469,9 +2458,8 @@ function shiftSelectedDate(days) {
     document.activeElement.blur();
   }
   saveCurrentSheet();
-  const d = new Date(currentDate + 'T00:00:00');
-  d.setDate(d.getDate() + days);
-  currentDate = formatDate(d);
+  currentDate = shiftDateStr(currentDate, days);
+  store.currentDate = currentDate;
   document.getElementById('selectedDate').value = currentDate;
   loadSheetForDate(currentDate);
   renderWeeklyCompletion();
@@ -1483,6 +2471,7 @@ function jumpToToday() {
   }
   saveCurrentSheet();
   currentDate = getTodayString();
+  store.currentDate = currentDate;
   document.getElementById('selectedDate').value = currentDate;
   loadSheetForDate(currentDate);
   renderWeeklyCompletion();
@@ -1509,6 +2498,22 @@ function setupKeyboardShortcuts() {
     const isInput = activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.isContentEditable);
     const isCtrl = e.ctrlKey || e.metaKey;
 
+    // UI-06: Trap Tab focus inside open modal dialogs
+    const openShortcutsModal = document.getElementById('shortcutsModal');
+    if (openShortcutsModal && !openShortcutsModal.classList.contains('hidden')) {
+      if (e.key === 'Tab') {
+        trapModalTabKey(e, openShortcutsModal);
+        return;
+      }
+    }
+    const openDescModalEl = document.getElementById('descModal');
+    if (openDescModalEl && !openDescModalEl.classList.contains('hidden')) {
+      if (e.key === 'Tab') {
+        trapModalTabKey(e, openDescModalEl);
+        return;
+      }
+    }
+
     // Escape -> Close Modals (takes priority before input check)
     if (e.key === 'Escape' || e.key === 'Esc' || e.keyCode === 27) {
       const shortcutsModal = document.getElementById('shortcutsModal');
@@ -1522,9 +2527,39 @@ function setupKeyboardShortcuts() {
       if (descModal && !descModal.classList.contains('hidden')) {
         e.preventDefault();
         e.stopPropagation();
-        saveDescModal();
-        descModal.classList.add('hidden');
-        activeDescTimerId = null;
+        closeDescModal();
+        return;
+      }
+      // FUNC-04: Escape closes Pomodoro config drawer or exits Pomodoro Focus Mode
+      if (isCleanSlateMode) {
+        e.preventDefault();
+        e.stopPropagation();
+        const cfgPanel = document.getElementById('pomoConfigPanel');
+        if (cfgPanel && !cfgPanel.classList.contains('hidden')) {
+          togglePomodoroConfigPanel();
+        } else {
+          toggleCleanSlateMode(false);
+        }
+        return;
+      }
+    }
+
+    // FUNC-04: Pomodoro Focus Mode keyboard shortcuts (Space, R, S) when not typing
+    if (isCleanSlateMode && !isInput && !isCtrl && !e.altKey && document.getElementById('view-timesheet')?.classList.contains('active')) {
+      const k = e.key.toLowerCase();
+      if (k === 'r') {
+        e.preventDefault();
+        onPomodoroReset();
+        return;
+      }
+      if (k === 's') {
+        e.preventDefault();
+        onPomodoroSkip();
+        return;
+      }
+      if (e.code === 'Space' || e.key === ' ') {
+        e.preventDefault();
+        cleanSlateToggleTimer();
         return;
       }
     }
@@ -1539,7 +2574,7 @@ function setupKeyboardShortcuts() {
     // Ctrl + 1 / 2 / 3 -> Switch Views
     if (isCtrl && !e.shiftKey && ['1', '2', '3'].includes(e.key)) {
       e.preventDefault();
-      const views = ['timesheet', 'import', 'settings'];
+      const views = ['timesheet', 'timesheets-view', 'settings'];
       switchView(views[parseInt(e.key) - 1]);
       return;
     }
@@ -1563,8 +2598,13 @@ function setupKeyboardShortcuts() {
     // Ctrl + S -> Force Save Sheet
     if (isCtrl && !e.shiftKey && e.key.toLowerCase() === 's') {
       e.preventDefault();
-      saveCurrentSheet();
-      showToast('Timesheet saved to disk');
+      if (store.isEmergencyMode) {
+        showToast('⚠ Read-only mode — timesheet cannot be saved');
+        return;
+      }
+      saveCurrentSheet().then(ok => {
+        if (ok) showToast('Timesheet saved to disk');
+      });
       return;
     }
 
@@ -1608,28 +2648,40 @@ function setupKeyboardShortcuts() {
   });
 }
 
-// ---- Toast ----
-function showToast(msg, duration = 2500) {
+// ---- Toast (M3 Snackbar) ----
+function showToast(msg, duration = 2500, options = null) {
   let toast = document.getElementById('toast');
   if (!toast) {
     toast = document.createElement('div');
     toast.id = 'toast';
+    toast.className = 'toast';
     toast.setAttribute('role', 'status');
     toast.setAttribute('aria-live', 'polite');
-    toast.style.cssText = `
-      position:fixed;bottom:20px;right:20px;z-index:9999;
-      background:var(--bg-3);border:1px solid var(--border);
-      border-radius:8px;padding:10px 16px;
-      font-family:var(--font-mono);font-size:12px;color:var(--text);
-      box-shadow:0 4px 20px rgba(0,0,0,0.4);
-      transition:opacity 0.3s;opacity:0;
-    `;
     document.body.appendChild(toast);
   }
-  toast.textContent = msg;
-  toast.style.opacity = '1';
+  toast.innerHTML = '';
+  const msgSpan = document.createElement('span');
+  msgSpan.textContent = msg;
+  toast.appendChild(msgSpan);
+
+  if (options && options.actionLabel && typeof options.onAction === 'function') {
+    const actionBtn = document.createElement('button');
+    actionBtn.type = 'button';
+    actionBtn.className = 'toast-undo-btn';
+    actionBtn.textContent = options.actionLabel;
+    actionBtn.addEventListener('click', () => {
+      clearTimeout(toast._timeout);
+      toast.classList.remove('visible');
+      options.onAction();
+    });
+    toast.appendChild(actionBtn);
+  }
+
+  toast.classList.add('visible');
   clearTimeout(toast._timeout);
-  toast._timeout = setTimeout(() => { toast.style.opacity = '0'; }, duration);
+  toast._timeout = setTimeout(() => {
+    toast.classList.remove('visible');
+  }, duration);
 }
 
 // ---- Start ----

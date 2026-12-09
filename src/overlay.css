@@ -1,0 +1,222 @@
+/* ==========================================================================
+   ChronoWard 2.0 — overlay.css
+   Floating Desktop Overlay Dock & Live Timer Pill (Strict CSP Compliant)
+   ========================================================================== */
+
+@font-face {
+  font-family: 'DM Mono';
+  src: url('fonts/DMMono-Medium.woff2') format('woff2');
+  font-weight: 500;
+  font-style: normal;
+}
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+html, body {
+  width: 100%;
+  height: 100%;
+  background: transparent !important;
+  background-color: transparent !important;
+  overflow: hidden;
+  -webkit-user-select: none;
+  user-select: none;
+  font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
+}
+
+body {
+  display: flex;
+  justify-content: flex-end;
+  align-items: flex-start;
+  width: 100%;
+  height: 100%;
+  background: transparent !important;
+}
+
+/* Position alignment modes */
+body[data-position="top-right"]    { justify-content: flex-end; align-items: flex-start; }
+body[data-position="center-right"] { justify-content: flex-end; align-items: center; }
+body[data-position="bottom-right"] { justify-content: flex-end; align-items: flex-end; }
+body[data-position="top-left"]     { justify-content: flex-start; align-items: flex-start; }
+body[data-position="center-left"]  { justify-content: flex-start; align-items: center; }
+body[data-position="bottom-left"]  { justify-content: flex-start; align-items: flex-end; }
+
+/* M3 Large squircle geometry (18px) and M3 Emphasized easing */
+#btn {
+  width: 64px;
+  height: 64px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  border: 1px solid transparent;
+  background: transparent;
+  outline: none;
+  border-radius: 18px;
+  transition: width 0.3s cubic-bezier(0.05, 0.7, 0.1, 1.0),
+              height 0.3s cubic-bezier(0.05, 0.7, 0.1, 1.0),
+              transform 0.2s cubic-bezier(0.05, 0.7, 0.1, 1.0),
+              opacity 0.2s cubic-bezier(0.05, 0.7, 0.1, 1.0),
+              background-color 0.25s ease,
+              border-color 0.25s ease,
+              box-shadow 0.25s ease;
+  opacity: 0.96;
+}
+#btn:hover  { transform: scale(1.04); opacity: 1; }
+#btn:active { transform: scale(0.96); }
+#btn:focus-visible {
+  outline: 2px solid var(--md-sys-color-primary, #b9c3ff);
+  outline-offset: 2px;
+}
+
+#btn img {
+  width: 52px;
+  height: 52px;
+  object-fit: contain;
+  border-radius: 14px;
+  pointer-events: none;
+  flex-shrink: 0;
+  transition: width 0.3s cubic-bezier(0.05, 0.7, 0.1, 1.0),
+              height 0.3s cubic-bezier(0.05, 0.7, 0.1, 1.0),
+              border-radius 0.3s cubic-bezier(0.05, 0.7, 0.1, 1.0);
+}
+
+.overlay-timer-pill {
+  display: none;
+  align-items: center;
+  gap: 7px;
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.overlay-timer-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--md-sys-color-outline, #8a8fb2);
+  flex-shrink: 0;
+}
+
+.overlay-timer-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  line-height: 1.08;
+  white-space: nowrap;
+}
+
+.overlay-timer-time {
+  font-family: 'DM Mono', monospace;
+  font-size: 15px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.03em;
+  color: var(--md-sys-color-on-surface, #dee1fc);
+}
+
+.overlay-timer-label {
+  font-family: 'DM Mono', monospace;
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--md-sys-color-on-surface-variant, #c0c4ea);
+  white-space: nowrap;
+}
+
+/* Warning glow on idle dock icon */
+body.warning-active:not(.timer-active) #btn {
+  box-shadow: 0 0 0 2px var(--md-sys-color-tertiary, #ffb4a4);
+}
+
+/* Live Active-Timer Glassmorphic Pill (DOC-01 Option A — content-hugging dynamic width) */
+body.timer-active {
+  padding: 2px 3px;
+}
+
+body.timer-active #btn {
+  width: fit-content;
+  min-width: 0;
+  height: 44px;
+  padding: 0 13px 0 6px;
+  gap: 7px;
+  justify-content: flex-start;
+  border-radius: 9999px;
+  background: var(--md-sys-color-surface-container-high, rgba(33, 34, 48, 0.95));
+  border-color: var(--md-sys-color-primary, #b9c3ff);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35);
+}
+
+body.timer-active #btn img {
+  width: 30px;
+  height: 30px;
+  border-radius: 9999px;
+}
+
+body.timer-active .overlay-timer-pill {
+  display: flex;
+}
+
+body.timer-active.timer-running .overlay-timer-dot {
+  background: var(--md-sys-color-primary, #b9c3ff);
+  animation: overlay-pulse 1.4s ease-in-out infinite;
+}
+
+body.timer-active[data-timer-mode="pomodoro-short"] #btn,
+body.timer-active[data-timer-mode="timer"] #btn {
+  border-color: var(--md-sys-color-tertiary, #ffb4a4);
+}
+
+body.timer-active.timer-running[data-timer-mode="pomodoro-short"] .overlay-timer-dot,
+body.timer-active.timer-running[data-timer-mode="timer"] .overlay-timer-dot {
+  background: var(--md-sys-color-tertiary, #ffb4a4);
+}
+
+body.timer-active[data-timer-mode="pomodoro-long"] #btn {
+  border-color: var(--md-sys-color-secondary, #c0c4ea);
+}
+
+body.timer-active.timer-running[data-timer-mode="pomodoro-long"] .overlay-timer-dot {
+  background: var(--md-sys-color-secondary, #c0c4ea);
+}
+
+@keyframes overlay-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(0.8); }
+}
+
+/* Compact mode: smaller icon docked in configured corner/side (idle only) */
+body.compact:not(.timer-active) #btn {
+  width: 36px;
+  height: 36px;
+}
+body.compact:not(.timer-active) #btn img {
+  width: 30px;
+  height: 30px;
+  border-radius: 10px;
+}
+
+/* Expanding back to original full size when hovered */
+body.compact:not(.timer-active) #btn:hover {
+  width: 64px;
+  height: 64px;
+  transform: scale(1);
+  opacity: 1;
+}
+body.compact:not(.timer-active) #btn:hover img {
+  width: 52px;
+  height: 52px;
+  border-radius: 14px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

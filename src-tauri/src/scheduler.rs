@@ -88,17 +88,32 @@ async fn tick(
                 if !triggered_focus.contains(&key) {
                     triggered_focus.insert(key);
                     debug!("Focus time trigger: {focus_time_str}");
+                    if let Some(overlay) = app.get_webview_window("overlay") {
+                        let _ = overlay.hide();
+                    }
                     if let Some(window) = app.get_webview_window("main") {
                         // Bring window to front temporarily
                         let _ = window.show();
+                        let _ = window.unminimize();
                         let _ = window.set_focus();
                         let _ = window.set_always_on_top(true);
 
-                        // Release always-on-top after 5 seconds
+                        // Release always-on-top after 5 seconds unless a warning banner is active
                         let window_clone = window.clone();
+                        let app_clone = app.clone();
                         tokio::spawn(async move {
                             tokio::time::sleep(Duration::from_secs(5)).await;
-                            let _ = window_clone.set_always_on_top(false);
+                            let warning_active = {
+                                let state = app_clone.state::<AppState>();
+                                let active = *state
+                                    .warning_active
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner());
+                                active
+                            };
+                            if !warning_active {
+                                let _ = window_clone.set_always_on_top(false);
+                            }
                         });
                     }
                     // Notify renderer so it can play a subtle UI indicator
@@ -112,23 +127,9 @@ async fn tick(
     // After the configured warning time, check status at most once per minute.
     if let Some((wh, wm)) = parse_hhmm(&settings.warning_time) {
         let warning_secs = wh * 3600 + wm * 60;
-        if current_secs >= warning_secs {
-            if *last_warning_minute != Some(current_time_key) {
-                *last_warning_minute = Some(current_time_key);
-                let warning_active = {
-                    let state = app.state::<AppState>();
-                    let guard = state.warning_active.lock().unwrap_or_else(|e| e.into_inner());
-                    *guard
-                };
-                if warning_active {
-                    if let Some(window) = app.get_webview_window("main") {
-                        let _ = window.show();
-                        let _ = window.unminimize();
-                        let _ = window.set_focus();
-                    }
-                }
-                let _ = app.emit("check-hours-warning", ());
-            }
+        if current_secs >= warning_secs && *last_warning_minute != Some(current_time_key) {
+            *last_warning_minute = Some(current_time_key);
+            let _ = app.emit("check-hours-warning", ());
         }
     }
 }
