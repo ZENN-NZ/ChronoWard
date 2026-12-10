@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2.1.0] - 2026-12-10
 
 ### Added
 - **Material Design 3 (M3) Dynamic Color Engine**: Offline-first tonal palette generator (`src/m3-color.js`) with 10 themes (including OLED Void and Light Mode), Dark / Light / Auto scheme mode switcher, Custom M3 Seed Color picker, and full WCAG AA (`>= 4.5:1`) verification across all 10 themes in both Dark and Light modes.
